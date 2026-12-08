@@ -1,0 +1,848 @@
+import './styles.css';
+import * as THREE from 'three';
+import { AdaptiveAudioEngine } from './audio/AdaptiveAudioEngine';
+import { SpotifyPlayerService } from './audio/SpotifyPlayerService';
+import { AmbientCameraDrift } from './core/AmbientCameraDrift';
+import { FirstPersonController } from './core/FirstPersonController';
+import { MemoryStore } from './core/MemoryStore';
+import type { InteractableTarget, LiminalScene, SceneId } from './core/types';
+import { FishingSystem } from './fishing/FishingSystem';
+import { StoneSkippingSystem } from './beach/StoneSkippingSystem';
+import { DesktopInputProvider } from './input/DesktopInputProvider';
+import { InputManager } from './input/InputManager';
+import { PS1Pipeline } from './rendering/PS1Pipeline';
+import { DarkLakeScene } from './scenes/DarkLakeScene';
+import { SunsetBeachScene } from './scenes/SunsetBeachScene';
+import { ZenGardenScene } from './scenes/ZenGardenScene';
+import { PocketTapeDeckUI } from './ui/PocketTapeDeckUI';
+import { SandRakingSystem } from './zen/SandRakingSystem';
+
+class StillwaterApp {
+  private readonly canvas = document.getElementById('scene-canvas') as HTMLCanvasElement;
+  private readonly titleOverlay = document.getElementById('title-overlay')!;
+  private readonly titleTapeCodeEl = document.getElementById('title-tape-code');
+  private readonly titleDescEl = document.getElementById('title-desc');
+  private readonly enterBtn = document.getElementById('enter-btn') as HTMLButtonElement;
+  private readonly reticleEl = document.getElementById('reticle')!;
+  private readonly vhsHudEl = document.getElementById('vhs-hud')!;
+  private readonly vhsClockEl = document.getElementById('vhs-clock')!;
+  private readonly vhsMetaEl = document.getElementById('vhs-meta')!;
+  private readonly cornerHintsEl = document.getElementById('corner-hints')!;
+  private readonly hintRodEl = document.getElementById('hint-rod')!;
+  private readonly hintRainEl = document.getElementById('hint-rain')!;
+  private readonly hintCamEl = document.getElementById('hint-cam');
+  private readonly hintDriftEl = document.getElementById('hint-drift')!;
+  private readonly hintFsEl = document.getElementById('hint-fs');
+  private readonly promptBarEl = document.getElementById('prompt-bar')!;
+  private readonly inspectBarEl = document.getElementById('inspect-bar')!;
+  private readonly inspectNameEl = document.getElementById('inspect-name')!;
+  private readonly inspectSubEl = document.getElementById('inspect-sub')!;
+  private readonly inspectActionsEl = document.getElementById('inspect-actions')!;
+
+  private readonly renderer: THREE.WebGLRenderer;
+  private readonly camera: THREE.PerspectiveCamera;
+  private readonly pipeline: PS1Pipeline;
+  private readonly memory: MemoryStore;
+  private readonly audio: AdaptiveAudioEngine;
+  private readonly spotify: SpotifyPlayerService;
+  private readonly inputManager: InputManager;
+  private readonly lakeScene: DarkLakeScene;
+  private readonly zenScene: ZenGardenScene;
+  private readonly beachScene: SunsetBeachScene;
+  private activeSceneId: SceneId = 'dark-lake';
+  private readonly player: FirstPersonController;
+  private readonly cameraDrift: AmbientCameraDrift;
+  private readonly fishing: FishingSystem;
+  private readonly raking: SandRakingSystem;
+  private readonly stoneSkipping: StoneSkippingSystem;
+  private readonly tapeDeck: PocketTapeDeckUI;
+
+  private hasEntered = false;
+  private cabinUnlockedOnce = false;
+  private noteIndex = 0;
+  private radioIndex = 0;
+  private driftActive = false;
+  private noticeText = '';
+  private noticeTimer = 0;
+  private lastTime = performance.now();
+  private elapsed = 0;
+
+  constructor() {
+    this.renderer = new THREE.WebGLRenderer({
+      canvas: this.canvas,
+      antialias: false,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.setPixelRatio(1);
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+    this.camera = new THREE.PerspectiveCamera(
+      66,
+      window.innerWidth / Math.max(1, window.innerHeight),
+      0.08,
+      190
+    );
+
+    this.pipeline = new PS1Pipeline(this.renderer);
+    this.memory = new MemoryStore();
+    this.audio = new AdaptiveAudioEngine();
+    this.spotify = new SpotifyPlayerService();
+
+    // Swappable InputManager: Desktop now, TouchInputProvider ready to add for mobile
+    this.inputManager = new InputManager();
+    this.inputManager.addProvider(new DesktopInputProvider());
+    this.inputManager.attach(this.canvas);
+    this.inputManager.setSuspended(true);
+
+    // Scene 01: The Dark Lake at Night (with hollow walkable Cabin Interior)
+    this.lakeScene = new DarkLakeScene({
+      onInteractSit: () => this.handleSitOnDock(),
+      onInteractBucket: () => this.handleInspectBucket(),
+      onInteractCabinWindow: () => this.handleListenAtCabinWindow(),
+      onInteractCabinDoor: () => this.handleCabinDoor(),
+      onInteractLantern: () => {
+        this.audio.playUiClick();
+        this.showNotice('Adjusted the dim dock lantern.');
+      },
+      onInteractCabinChair: (seatPos, facingYaw) => {
+        const sat = this.player.toggleSit(seatPos, facingYaw);
+        this.audio.playUiClick();
+        if (sat) {
+          this.showNotice('Sitting in the cabin armchair. Press [ESC] to free mouse for side-monitor view.');
+        }
+      },
+      onInteractCabinRadio: () => this.handleCabinRadio(),
+      onInteractCabinNote: () => this.handleCabinNote(),
+      onInteractCabinLamp: (lit) => {
+        this.audio.playUiClick();
+        this.showNotice(lit ? 'Switched on the warm cabin table lamp.' : 'Dimmed the cabin lamp to fireplace embers.');
+      },
+    });
+    this.lakeScene.scene.add(this.camera);
+
+    // Scene 02: The Liminal Zen Garden (live raked sand courtyard + veranda + bamboo basin)
+    this.zenScene = new ZenGardenScene({
+      onInteractVerandaSit: (seatPos, facingYaw) => {
+        const sat = this.player.toggleSit(seatPos, facingYaw);
+        this.audio.playUiClick();
+        if (sat) {
+          this.showNotice('Sitting on the cedar veranda. Press [ESC] to free mouse or [C] for Drift Cam.');
+        }
+      },
+      onInteractWindChime: () => {
+        this.audio.playZenChime();
+        this.showNotice('A pale bronze chime echoes softly into the mist.');
+      },
+      onInteractBambooFountain: () => {
+        this.audio.playBambooKnock();
+        this.showNotice('Water spills over mossy stone. A hollow bamboo knock lingers in the fog.');
+      },
+      onInteractResetSand: () => {
+        this.audio.playSandRakeStroke(0.9);
+        this.audio.playZenChime(0);
+        this.showNotice('Smoothed the white gravel back to fresh calm waves.');
+      },
+      onAutoBambooKnock: () => {
+        if (this.activeSceneId === 'zen-garden' && this.hasEntered) {
+          this.audio.playBambooKnock();
+        }
+      },
+    });
+
+    // Scene 03: The Infinite Sunset Beach (endless twilight shoreline + crashing foam waves)
+    this.beachScene = new SunsetBeachScene({
+      onInteractDriftwoodSit: (seatPos, facingYaw) => {
+        const sat = this.player.toggleSit(seatPos, facingYaw);
+        this.audio.playUiClick();
+        if (sat) {
+          this.showNotice('Sitting on weathered driftwood. Press [ESC] for side-monitor view or [F] to skip stones.');
+        }
+      },
+      onInteractShoreRelic: (title, whisper) => {
+        this.audio.playBeachMemoryChime();
+        this.pipeline.pulseMemoryGlitch(0.6);
+        this.tapeDeck.showWhisper(`WASHED ASHORE · ${title}`, `"${whisper}"`, 7400);
+      },
+    });
+
+    // Hands-off cinematic Ambient Camera Drift controller
+    this.cameraDrift = new AmbientCameraDrift();
+    this.cameraDrift.setWaypoints(this.lakeScene.getDriftWaypoints(false), 74);
+
+    // First-person controller consuming ONLY normalized InputState
+    this.player = new FirstPersonController(this.camera, (step) => {
+      this.audio.playFootstep(step.surface);
+    });
+    const spawn = this.lakeScene.getSpawnPoint();
+    this.player.spawn(spawn.position, spawn.yaw, spawn.pitch, this.lakeScene);
+
+    // Scene 01 Fishing & Memory Relic System
+    this.fishing = new FishingSystem(
+      this.camera,
+      this.lakeScene,
+      this.audio,
+      this.memory,
+      this.pipeline,
+      {
+        onRelicSurfaced: (relic, isNew) => {
+          this.tapeDeck.showWhisper(
+            isNew ? `${relic.tag} · NEW MEMORY` : `${relic.tag} · ECHO`,
+            `"${relic.whisper}"`,
+            8000
+          );
+        },
+        onNotice: (msg) => this.showNotice(msg),
+      }
+    );
+
+    // Scene 02 Tactile Wooden Zen Rake System
+    this.raking = new SandRakingSystem(this.camera, this.zenScene, this.audio, {
+      onZenResonance: (whisper) => {
+        this.tapeDeck.showWhisper('TAPE 02 · ZEN COURTYARD', `"${whisper}"`, 6800);
+      },
+    });
+
+    // Scene 03 Tactile Flat-Stone Skipping System
+    this.stoneSkipping = new StoneSkippingSystem(this.camera, this.beachScene, this.audio);
+
+    // Pocket Tape Deck Sanctuary UI
+    this.tapeDeck = new PocketTapeDeckUI(this.memory, this.audio, this.spotify, {
+      onClose: () => this.closeTapeDeck(),
+      onReplayRelic: (relic) => {
+        this.pipeline.pulseMemoryGlitch(0.85);
+        this.audio.playRelicMemoryCue(relic.id);
+        this.tapeDeck.showWhisper(relic.tag, `"${relic.whisper}"`, 7200);
+      },
+    });
+
+    // Complete returning Spotify OAuth PKCE redirect or restore saved Spotify session
+    const returningFromSpotify = new URLSearchParams(window.location.search).has('code');
+    this.spotify.subscribe((snap) => {
+      this.audio.setExternalMusicPlaying(snap.playing);
+    });
+    void this.spotify.init().then((connected) => {
+      if (connected && returningFromSpotify) {
+        this.tapeDeck.selectSpotifyTab();
+      }
+    });
+
+    // React to persisted Memory & Atmosphere updates
+    this.memory.subscribe(() => this.syncAtmosphereAndWorld());
+    this.syncAtmosphereAndWorld();
+
+    // Re-populate bucket visual silhouettes for previously caught fish
+    const prevFish = Math.min(4, this.memory.getFishCaught());
+    for (let i = 0; i < prevFish; i++) {
+      this.lakeScene.addFishToBucket?.(0x55666e);
+    }
+
+    this.bindAppEvents();
+    this.handleResize();
+    requestAnimationFrame(this.loop);
+  }
+
+  private bindAppEvents(): void {
+    window.addEventListener('resize', this.handleResize);
+    window.addEventListener('pagehide', () => {
+      this.audio.dispose();
+      void this.spotify.pause();
+    });
+    window.addEventListener('beforeunload', () => {
+      this.audio.dispose();
+    });
+    document.addEventListener('fullscreenchange', () => {
+      this.hintFsEl?.classList.toggle('lit', Boolean(document.fullscreenElement));
+      this.handleResize();
+    });
+
+    this.enterBtn.addEventListener('click', () => {
+      void this.enterWorld();
+    });
+
+    // Clicking the canvas directly when HUD is active re-captures pointer lock
+    this.canvas.addEventListener('click', () => {
+      if (this.hasEntered && !this.tapeDeck.isOpen() && !this.inputManager.isCaptureActive()) {
+        this.titleOverlay.classList.add('hidden');
+        this.inputManager.setSuspended(false);
+        this.inputManager.requestCapture();
+      }
+    });
+
+    this.inputManager.onCaptureChange((locked) => {
+      if (!this.hasEntered) return;
+      if (locked) {
+        this.titleOverlay.classList.add('hidden');
+        this.inputManager.setSuspended(false);
+        this.reticleEl.classList.remove('hidden');
+      } else if (!this.tapeDeck.isOpen()) {
+        // Multi-monitor companion mode: keep the dark lake, rain, bobber & audio running live
+        // with no blocking pause screen while your mouse is free on other monitors!
+        this.reticleEl.classList.add('hidden');
+        this.inputManager.setSuspended(false);
+      }
+    });
+  }
+
+  private async enterWorld(): Promise<void> {
+    await this.audio.start(this.getActiveScene().getSpatialAnchors());
+    this.syncAtmosphereAndWorld();
+
+    const firstTime = !this.hasEntered;
+    this.hasEntered = true;
+    this.titleOverlay.classList.add('hidden');
+    this.reticleEl.classList.remove('hidden');
+    this.vhsHudEl.classList.remove('hidden');
+    this.cornerHintsEl.classList.remove('hidden');
+
+    this.tapeDeck.setOpen(false);
+    this.inputManager.setSuspended(false);
+    this.inputManager.requestCapture();
+
+    if (firstTime) {
+      if (this.activeSceneId === 'zen-garden') {
+        this.tapeDeck.showWhisper(
+          'TAPE 02 · SIDE B',
+          'Step down from the cedar veranda. Hold Click to rake patterns into the moonlit gravel.',
+          6500
+        );
+      } else if (this.activeSceneId === 'sunset-beach') {
+        this.tapeDeck.showWhisper(
+          'TAPE 03 · SUNSET SHORE',
+          'Walk as far east or west as you want. Press [F] to skip flat stones across the glowing waves.',
+          6800
+        );
+      } else {
+        this.tapeDeck.showWhisper(
+          'TAPE 01 · SIDE A',
+          'Walk out to the end of the wooden dock. Cast into the fog and listen closely.',
+          6500
+        );
+      }
+    }
+  }
+
+  private getActiveScene(): LiminalScene {
+    if (this.activeSceneId === 'zen-garden') return this.zenScene;
+    if (this.activeSceneId === 'sunset-beach') return this.beachScene;
+    return this.lakeScene;
+  }
+
+  private switchActiveScene(nextSceneId: SceneId): void {
+    const prevScene = this.getActiveScene();
+    prevScene.scene.remove(this.camera);
+
+    this.fishing.forceStow();
+    this.raking.setActive(false);
+    this.stoneSkipping.setActive(false);
+
+    this.activeSceneId = nextSceneId;
+    const nextScene = this.getActiveScene();
+    nextScene.scene.add(this.camera);
+
+    const spawn = nextScene.getSpawnPoint();
+    this.player.spawn(spawn.position, spawn.yaw, spawn.pitch, nextScene);
+    this.player.setMovementLocked(false);
+    this.player.setCameraSway(0);
+
+    this.audio.setActiveSceneProfile(nextSceneId);
+    this.pipeline.pulseMemoryGlitch(0.65);
+
+    // Refresh Ambient Camera Drift waypoints for the newly loaded scene
+    this.refreshDriftWaypoints();
+
+    if (this.hasEntered) {
+      if (nextSceneId === 'zen-garden') {
+        this.tapeDeck.showWhisper(
+          'TAPE 02 · THE ZEN GARDEN',
+          'Moonlit gravel behind weathered cedar walls. Press [F] or Click sand to rake.',
+          6200
+        );
+      } else if (nextSceneId === 'sunset-beach') {
+        this.tapeDeck.showWhisper(
+          'TAPE 03 · INFINITE SUNSET SHORE',
+          'Where the highway ends. Endless shoreline, rolling sunset surf, and flat stones to skip ([F]).',
+          6800
+        );
+      } else {
+        this.tapeDeck.showWhisper(
+          'TAPE 01 · THE DARK LAKE',
+          'Back on the weathered dock. One warm light still burns in the cabin.',
+          5800
+        );
+      }
+    }
+  }
+
+  private refreshDriftWaypoints(): void {
+    if (this.activeSceneId === 'zen-garden') {
+      this.cameraDrift.setWaypoints(this.zenScene.getDriftWaypoints(), 68);
+    } else if (this.activeSceneId === 'sunset-beach') {
+      this.cameraDrift.setWaypoints(this.beachScene.getDriftWaypoints(this.player.position.x), 76);
+    } else {
+      const canEnterCabin = this.memory.hasRelic('motelKey') || this.lakeScene.isCabinDoorOpen();
+      if (canEnterCabin && this.driftActive && !this.lakeScene.isCabinDoorOpen()) {
+        this.lakeScene.setCabinDoorOpen(true);
+        this.lakeScene.updateCabinDoorPrompt(true);
+      }
+      this.cameraDrift.setWaypoints(
+        this.lakeScene.getDriftWaypoints(canEnterCabin),
+        canEnterCabin ? 105 : 74
+      );
+    }
+  }
+
+  private openTapeDeck(): void {
+    this.tapeDeck.setOpen(true);
+    this.titleOverlay.classList.add('hidden');
+    this.inputManager.setSuspended(true);
+    this.inputManager.releaseCapture();
+    this.audio.playUiClick();
+  }
+
+  private closeTapeDeck(): void {
+    this.tapeDeck.setOpen(false);
+    this.inputManager.setSuspended(false);
+    this.inputManager.requestCapture();
+  }
+
+  private syncAtmosphereAndWorld(): void {
+    const atmo = this.memory.getAtmosphere();
+    const shift = this.memory.getWorldShift();
+
+    // Handle Location Scene switching cleanly while keeping music uninterrupted
+    if (atmo.activeScene !== this.activeSceneId) {
+      this.switchActiveScene(atmo.activeScene);
+    }
+
+    this.pipeline.setResolutionPreset(atmo.resolutionPreset);
+    this.lakeScene.setRainEnabled(atmo.rainEnabled);
+    this.zenScene.setRainEnabled(atmo.rainEnabled);
+    this.beachScene.setRainEnabled(atmo.rainEnabled);
+    this.lakeScene.applyWorldShift(shift);
+    this.lakeScene.syncRelicDisplay(this.memory.getDiscoveredRelics());
+    this.lakeScene.updateCabinDoorPrompt(this.memory.hasRelic('motelKey'));
+
+    this.audio.setActiveSceneProfile(this.activeSceneId);
+    this.audio.setRainEnabled(atmo.rainEnabled);
+    this.audio.setTapePreset(atmo.tapePreset);
+    this.audio.setLocalTapeFx(atmo.localTapeFx);
+    this.audio.setMixer(atmo.mixer);
+    this.audio.applyWorldShift(shift);
+    this.spotify.setVolume(atmo.mixer.music);
+
+    // Sync Ambient Camera Drift toggle
+    if (atmo.cameraDrift !== this.driftActive) {
+      this.driftActive = atmo.cameraDrift;
+      if (this.driftActive) {
+        this.refreshDriftWaypoints();
+        this.cameraDrift.syncFromCamera(this.camera);
+        this.inputManager.releaseCapture();
+      }
+    }
+
+    document.body.classList.toggle('drift-mode', atmo.driftMode);
+    this.hintRodEl.textContent =
+      this.activeSceneId === 'zen-garden'
+        ? '[F] Rake'
+        : this.activeSceneId === 'sunset-beach'
+          ? '[F] Stone'
+          : '[F] Rod';
+    this.hintRainEl.classList.toggle('lit', atmo.rainEnabled);
+    this.hintCamEl?.classList.toggle('lit', atmo.cameraDrift);
+    this.hintDriftEl.classList.toggle('lit', atmo.driftMode);
+
+    const sceneTag =
+      this.activeSceneId === 'zen-garden'
+        ? 'SIDE B · ZEN GARDEN'
+        : this.activeSceneId === 'sunset-beach'
+          ? 'TAPE 03 · SUNSET SHORE'
+          : 'SIDE A · DARK LAKE';
+    const rainTag = atmo.rainEnabled ? ' · RAIN' : '';
+    const camTag = atmo.cameraDrift ? ' · DRIFT CAM' : '';
+    const memTag =
+      this.activeSceneId === 'dark-lake' && shift.discoveredCount > 0
+        ? ` · ${shift.discoveredCount}/6 MEMORIES`
+        : '';
+    this.vhsMetaEl.textContent = `${sceneTag}${rainTag}${camTag}${memTag}`;
+
+    // Keep browser tab title & opening screen synced to the active scene
+    if (this.activeSceneId === 'zen-garden') {
+      document.title = 'STILLWATER TAPE — 02: The Zen Garden';
+      if (this.titleTapeCodeEl) this.titleTapeCodeEl.textContent = 'VHS-C · 02:14 AM · SCENE 02';
+      if (this.titleDescEl) {
+        this.titleDescEl.textContent =
+          'A moonlit stone courtyard wrapped in cedar walls and fog. Rake calm lines through white gravel and listen to the bamboo fountain.';
+      }
+    } else if (this.activeSceneId === 'sunset-beach') {
+      document.title = 'STILLWATER TAPE — 03: Infinite Sunset Shore';
+      if (this.titleTapeCodeEl) this.titleTapeCodeEl.textContent = 'VHS-C · DUSK · SCENE 03';
+      if (this.titleDescEl) {
+        this.titleDescEl.textContent =
+          'An endless twilight shoreline where the sun never finishes setting. Walk along the foaming surf or skip flat stones into the horizon.';
+      }
+    } else {
+      document.title = 'STILLWATER TAPE — 01: The Dark Lake';
+      if (this.titleTapeCodeEl) this.titleTapeCodeEl.textContent = 'VHS-C · 02:14 AM · SCENE 01';
+      if (this.titleDescEl) {
+        this.titleDescEl.textContent =
+          'A dark lake at night. An old wooden dock. One light still burning in the cabin. Cast into the fog and see what surfaces.';
+      }
+    }
+  }
+
+  private handleSitOnDock(): void {
+    const nowSitting = this.player.toggleSit(new THREE.Vector3(0, 0.76, -12.18), 0);
+    this.audio.playUiClick();
+    if (nowSitting) {
+      this.showNotice('Sitting at the edge of the dock. Press [F] to fish or move to stand.');
+    }
+  }
+
+  private handleInspectBucket(): void {
+    const count = this.memory.getFishCaught();
+    this.audio.playUiClick();
+    if (count === 0) {
+      this.showNotice('An old galvanized bucket half-full of black lake water. Empty for now.');
+    } else {
+      this.showNotice(
+        `Dark water ripples gently in the bucket. ${count} nocturnal ${count === 1 ? 'catch' : 'catches'} so far.`
+      );
+    }
+  }
+
+  private handleListenAtCabinWindow(): void {
+    this.audio.playCabinKnock();
+    this.pipeline.pulseMemoryGlitch(0.45);
+    const hasKey = this.memory.hasRelic('motelKey');
+    const hasCassette = this.memory.hasRelic('cassette');
+    const line = hasKey
+      ? 'The window glass is warm. Your rusted brass key (#4) should open the front door.'
+      : hasCassette
+        ? 'A faint, familiar guitar melody drifts from behind the half-drawn burgundy curtains.'
+        : 'Only a low tungsten hum and distant static behind the warm glass. Nobody answers.';
+    this.tapeDeck.showWhisper('THE CABIN WINDOW', line, 6200);
+  }
+
+  private handleCabinDoor(): void {
+    const hasKey = this.memory.hasRelic('motelKey');
+    if (!hasKey) {
+      this.audio.playCabinKnock();
+      this.pipeline.pulseMemoryGlitch(0.35);
+      this.tapeDeck.showWhisper(
+        'LOCKED CABIN DOOR',
+        'Locked from the inside. Something resting on the dark lakebed might open it... (Find Rusted Brass Key #4)',
+        6400
+      );
+      return;
+    }
+
+    const nextOpen = !this.lakeScene.isCabinDoorOpen();
+    this.lakeScene.setCabinDoorOpen(nextOpen);
+    this.lakeScene.updateCabinDoorPrompt(true);
+
+    if (nextOpen && !this.cabinUnlockedOnce) {
+      this.cabinUnlockedOnce = true;
+      this.audio.playDoorUnlock();
+      this.pipeline.pulseMemoryGlitch(0.75);
+      this.tapeDeck.showWhisper(
+        'CABIN UNLOCKED · KEY #4',
+        'The rusted brass key turns cleanly. Warm cedar air and vinyl static spill out onto the porch.',
+        6800
+      );
+    } else {
+      this.audio.playDoorCreak(nextOpen);
+    }
+  }
+
+  private handleCabinRadio(): void {
+    this.audio.playRadioTuneStatic();
+    this.pipeline.pulseMemoryGlitch(0.38);
+
+    const sp = this.spotify.getSnapshot();
+    if (sp.connected && sp.deviceReady && sp.playing) {
+      // Collaborate with Spotify: turning the vintage cabin radio dial skips to the next track!
+      void this.spotify.nextTrack();
+      this.showNotice('Tuned the cabin radio dial — skipping to the next Spotify track.');
+      return;
+    }
+
+    // When playing built-in tapes, turning the cabin radio dial cycles through the 4 dream-jazz moods!
+    const order = ['noir', 'lofiRhodes', 'liminalDrone', 'dinerJazz'] as const;
+    const cur = this.memory.getAtmosphere().tapePreset;
+    const next = order[(order.indexOf(cur) + 1) % order.length];
+    this.memory.setTapePreset(next);
+
+    const broadcasts = [
+      'Tuned to 88.7 FM — Twin Peaks Noir. "...still 2:14 AM out past the pines."',
+      'Tuned to 91.3 FM — Foggy Lo-Fi Rhodes drifting warm through static.',
+      'Tuned to 94.1 FM — Deep Liminal Drone echoing across empty water.',
+      'Tuned to 102.9 FM — 2 AM Roadside Diner Jazz.',
+    ];
+    const line = broadcasts[order.indexOf(next)];
+    this.radioIndex++;
+    this.tapeDeck.showWhisper('CABIN RADIO DIAL', line, 6200);
+  }
+
+  private handleCabinNote(): void {
+    this.audio.playUiClick();
+    const notes = [
+      'Notebook entry (Oct 19): "Left the lamp on by the window so you can find the dock from the water. Put whatever surfaces on the desk."',
+      'Faded Postcard (Tape 02): "Behind the cedar gate — a moonlit courtyard of raked white gravel where the fog never lifts."',
+      'Torn Polaroid Margin (Tape 03): "If you drive west until the highway ends, the sunset never quite finishes. Just waves and endless sand."',
+    ];
+    const line = notes[this.noteIndex % notes.length];
+    this.noteIndex++;
+    this.tapeDeck.showWhisper('DESK NOTEBOOK & POSTCARDS', line, 7600);
+  }
+
+  private showNotice(text: string): void {
+    this.noticeText = text;
+    this.noticeTimer = 3.8;
+  }
+
+  private findNearestInteractable(): InteractableTarget | null {
+    if (this.activeSceneId === 'dark-lake' && this.fishing.isBusy()) return null;
+    const forward = this.player.getForwardDirection(new THREE.Vector3());
+    let best: InteractableTarget | null = null;
+    let bestScore = Infinity;
+
+    for (const item of this.getActiveScene().getInteractables()) {
+      const toItem = item.position.clone().sub(this.camera.position);
+      const dist = toItem.length();
+      if (dist > item.radius) continue;
+      toItem.normalize();
+      const align = forward.dot(toItem);
+      if (align < 0.45) continue;
+      const score = dist - align * 0.8;
+      if (score < bestScore) {
+        bestScore = score;
+        best = item;
+      }
+    }
+    return best;
+  }
+
+  private updateVhsClock(): void {
+    // Liminal quirk: once you dredge up the Stopped Wristwatch, time freezes at 02:14 AM!
+    if (this.memory.hasRelic('wristwatch')) {
+      const flick = Math.floor(this.elapsed * 2) % 2 === 0 ? ':' : ' ';
+      this.vhsClockEl.textContent = `02${flick}14${flick}00 AM`;
+      return;
+    }
+    const baseSeconds = 2 * 3600 + 14 * 60 + Math.floor(this.elapsed);
+    const h = Math.floor(baseSeconds / 3600) % 24;
+    const m = Math.floor((baseSeconds % 3600) / 60);
+    const s = baseSeconds % 60;
+    const pad = (n: number) => String(n).padStart(2, '0');
+    this.vhsClockEl.textContent = `${pad(h)}:${pad(m)}:${pad(s)} AM`;
+  }
+
+  private handleResize = (): void => {
+    const w = window.innerWidth;
+    const h = Math.max(1, window.innerHeight);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.pipeline.resize(w, h);
+  };
+
+  private loop = (now: number): void => {
+    requestAnimationFrame(this.loop);
+
+    const dt = Math.min(0.05, (now - this.lastTime) / 1000);
+    this.lastTime = now;
+    this.elapsed += dt;
+
+    const input = this.inputManager.poll();
+
+    // Global hotkeys (active once player has entered)
+    if (this.hasEntered) {
+      if (input.toggleDeckPressed) {
+        if (this.tapeDeck.isOpen()) {
+          this.closeTapeDeck();
+        } else {
+          this.openTapeDeck();
+        }
+      }
+      if (input.toggleRainPressed) {
+        const next = !this.memory.getAtmosphere().rainEnabled;
+        this.memory.setRainEnabled(next);
+        this.showNotice(next ? 'Soft rain begins to fall across the lake.' : 'The rain clears into quiet mist.');
+      }
+      if (input.toggleDriftPressed) {
+        const next = !this.memory.getAtmosphere().driftMode;
+        this.memory.setDriftMode(next);
+      }
+      if (input.toggleCameraDriftPressed) {
+        const next = !this.memory.getAtmosphere().cameraDrift;
+        this.memory.setCameraDrift(next);
+        this.showNotice(
+          next
+            ? 'Ambient Camera Drift ON — hands-off side-monitor view ([C] to resume control).'
+            : 'Returned to first-person control.'
+        );
+      }
+      if (input.toggleFullscreenPressed) {
+        if (document.fullscreenElement) {
+          void document.exitFullscreen().catch(() => {});
+        } else {
+          void document.documentElement.requestFullscreen().catch(() => {});
+        }
+      }
+    }
+
+    const activeScene = this.getActiveScene();
+
+    if (!this.hasEntered) {
+      // Gentle atmospheric camera sway looking out over the active scene on title screen
+      const spawn = activeScene.getSpawnPoint();
+      this.player.yaw = spawn.yaw + Math.sin(this.elapsed * 0.18) * 0.09;
+      this.player.pitch = spawn.pitch + Math.cos(this.elapsed * 0.14) * 0.02;
+      this.camera.position.set(spawn.position.x, spawn.position.y + 1.62, spawn.position.z);
+      this.camera.rotation.set(this.player.pitch, this.player.yaw, 0, 'YXZ');
+    } else if (!this.inputManager.isSuspended()) {
+      // If player moves WASD while Ambient Camera Drift is active, smoothly hand control back
+      if (this.driftActive && (Math.abs(input.moveX) > 0.2 || Math.abs(input.moveY) > 0.2)) {
+        this.memory.setCameraDrift(false);
+      }
+
+      if (this.driftActive) {
+        // Hands-off cinematic side-monitor drift mode (audio dynamically crossfades indoor/outdoor!)
+        this.cameraDrift.update(dt, this.elapsed, this.camera);
+        if (this.activeSceneId === 'dark-lake') {
+          this.audio.setIndoors(this.lakeScene.isPositionInsideCabin(this.camera.position));
+        }
+        this.reticleEl.classList.add('hidden');
+        this.inspectBarEl.classList.add('hidden');
+        if (!this.memory.getAtmosphere().driftMode) {
+          this.promptBarEl.textContent =
+            this.noticeTimer > 0
+              ? this.noticeText
+              : 'Ambient Camera Drift  ·  [C] Resume Control  ·  [H] Hide HUD';
+          this.promptBarEl.classList.remove('hidden');
+        } else {
+          this.promptBarEl.classList.add('hidden');
+        }
+        if (this.noticeTimer > 0) this.noticeTimer -= dt;
+      } else {
+        // First-person exploration & scene-specific activity step
+        this.player.update(dt, this.elapsed, input, activeScene);
+        if (this.activeSceneId === 'dark-lake') {
+          this.audio.setIndoors(Boolean(this.player.lastWalkable.insideCabin));
+        }
+
+        const nearestInteract = this.findNearestInteractable();
+        if (nearestInteract && input.interactPressed) {
+          nearestInteract.onInteract();
+        }
+
+        this.reticleEl.classList.toggle('active', Boolean(nearestInteract));
+        if (this.noticeTimer > 0) {
+          this.noticeTimer -= dt;
+        }
+
+        if (this.activeSceneId === 'dark-lake') {
+          const fishHud = this.fishing.update(dt, this.elapsed, input, this.player);
+          this.hintRodEl.classList.toggle('lit', this.fishing.phase !== 'stowed');
+
+          if (fishHud.phase === 'inspecting' && fishHud.activeCatch) {
+            this.inspectBarEl.classList.remove('hidden');
+            this.promptBarEl.classList.add('hidden');
+            if (fishHud.activeCatch.kind === 'fish') {
+              const f = fishHud.activeCatch.fish;
+              this.inspectNameEl.textContent = `${f.name} · ${f.weightLabel}`;
+              this.inspectSubEl.textContent = f.subtitle;
+              this.inspectActionsEl.textContent = '[Click / E] Place in bucket   ·   [Right-Click / Q] Release into dark water';
+            } else {
+              const r = fishHud.activeCatch.relic;
+              this.inspectNameEl.textContent = r.name;
+              this.inspectSubEl.textContent = `${r.description} (${r.shiftNote})`;
+              this.inspectActionsEl.textContent = '[Click / E] Keep memory in Pocket Tape Deck';
+            }
+          } else {
+            this.inspectBarEl.classList.add('hidden');
+            const mouseFreeHint =
+              !this.inputManager.isCaptureActive() && !this.fishing.isBusy()
+                ? 'Mouse free for other monitors  ·  Click to look around'
+                : '';
+            const promptText =
+              this.noticeTimer > 0
+                ? this.noticeText
+                : nearestInteract
+                  ? nearestInteract.label
+                  : fishHud.statusPrompt || mouseFreeHint;
+
+            if (promptText && !this.memory.getAtmosphere().driftMode) {
+              this.promptBarEl.textContent = promptText;
+              this.promptBarEl.classList.remove('hidden');
+            } else if (
+              promptText &&
+              (fishHud.phase === 'biting' || fishHud.phase === 'reeling' || fishHud.phase === 'casting')
+            ) {
+              this.promptBarEl.textContent = promptText;
+              this.promptBarEl.classList.remove('hidden');
+            } else {
+              this.promptBarEl.classList.add('hidden');
+            }
+          }
+        } else if (this.activeSceneId === 'zen-garden') {
+          // Scene 02: Zen Garden sand raking loop
+          this.inspectBarEl.classList.add('hidden');
+          const rakeHud = this.raking.update(dt, this.elapsed, input, this.player);
+          this.hintRodEl.classList.toggle('lit', rakeHud.equipped);
+
+          const mouseFreeHint = !this.inputManager.isCaptureActive()
+            ? 'Mouse free for other monitors  ·  Click courtyard to look & rake'
+            : '';
+          const promptText =
+            this.noticeTimer > 0
+              ? this.noticeText
+              : nearestInteract
+                ? nearestInteract.label
+                : rakeHud.statusPrompt || mouseFreeHint;
+
+          if (promptText && !this.memory.getAtmosphere().driftMode) {
+            this.promptBarEl.textContent = promptText;
+            this.promptBarEl.classList.remove('hidden');
+          } else {
+            this.promptBarEl.classList.add('hidden');
+          }
+        } else {
+          // Scene 03: Infinite Sunset Beach stone skipping & exploration loop
+          this.inspectBarEl.classList.add('hidden');
+          const stoneHud = this.stoneSkipping.update(dt, this.elapsed, input, this.player);
+          this.hintRodEl.classList.toggle('lit', stoneHud.equipped);
+
+          const mouseFreeHint = !this.inputManager.isCaptureActive()
+            ? 'Mouse free for other monitors  ·  Click beach to look around'
+            : '';
+          const promptText =
+            this.noticeTimer > 0
+              ? this.noticeText
+              : nearestInteract
+                ? nearestInteract.label
+                : stoneHud.statusPrompt || mouseFreeHint;
+
+          if (promptText && !this.memory.getAtmosphere().driftMode) {
+            this.promptBarEl.textContent = promptText;
+            this.promptBarEl.classList.remove('hidden');
+          } else if (promptText && stoneHud.charging) {
+            this.promptBarEl.textContent = promptText;
+            this.promptBarEl.classList.remove('hidden');
+          } else {
+            this.promptBarEl.classList.add('hidden');
+          }
+        }
+      }
+    }
+
+    // Update active world visuals, spatial audio listener, and VHS clock
+    activeScene.update(dt, this.elapsed, this.camera.position);
+    this.audio.updateListener(this.camera, activeScene.getSpatialAnchors());
+    this.updateVhsClock();
+
+    // Render active scene through PS1 low-res + VHS faded-memory pipeline
+    this.pipeline.render(activeScene.scene, this.camera, dt, this.elapsed);
+  };
+}
+
+new StillwaterApp();

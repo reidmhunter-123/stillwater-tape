@@ -1,0 +1,20 @@
+{
+  "name": "stillwater-tape",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "An immersive first-person PS1/dreamcore liminal lake fishing experience with adaptive lo-fi Twin Peaks dream-jazz audio.",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "three": "^0.172.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.172.0",
+    "typescript": "^5.7.3",
+    "vite": "^6.1.0"
+  }
+}

@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>STILLWATER TAPE — 01: The Dark Lake</title>
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="scene-canvas"></canvas>
+
+      <!-- Subtle center reticle -->
+      <div id="reticle" class="hidden" aria-hidden="true"></div>
+
+      <!-- Contextual interaction / fishing prompt -->
+      <div id="prompt-bar" class="hidden" role="status" aria-live="polite"></div>
+
+      <!-- Subtle faded memory whisper / relic caption -->
+      <div id="memory-whisper" class="hidden" aria-live="polite">
+        <div class="whisper-title"></div>
+        <div class="whisper-line"></div>
+      </div>
+
+      <!-- Minimal top-left tape timestamp (VHS feel) -->
+      <div id="vhs-hud" class="hidden">
+        <span class="vhs-rec"><span class="vhs-dot"></span>PLAY</span>
+        <span class="vhs-clock" id="vhs-clock">02:14:00 AM</span>
+        <span class="vhs-meta" id="vhs-meta">SIDE A · DARK LAKE</span>
+      </div>
+
+      <!-- Minimal bottom-right quick hint -->
+      <div id="corner-hints" class="hidden">
+        <span id="hint-rod">[F] Rod</span>
+        <span id="hint-rain">[R] Rain</span>
+        <span id="hint-deck">[TAB] Tape Deck</span>
+        <span id="hint-cam">[C] Drift Cam</span>
+        <span id="hint-drift">[H] Hide HUD</span>
+        <span id="hint-fs">[V] Fullscreen</span>
+      </div>
+
+      <!-- Catch inspection action bar -->
+      <div id="inspect-bar" class="hidden">
+        <div class="inspect-name" id="inspect-name"></div>
+        <div class="inspect-sub" id="inspect-sub"></div>
+        <div class="inspect-actions" id="inspect-actions"></div>
+      </div>
+
+      <!-- Pocket Tape Deck Overlay (Ambient Sanctuary Mixer + Memory Shelf) -->
+      <aside id="tape-deck" class="deck-closed" aria-label="Pocket Tape Deck">
+        <div class="deck-shell">
+          <div class="deck-header">
+            <div>
+              <div class="deck-brand">STILLWATER · MODEL 94</div>
+              <div class="deck-subtitle">POCKET MEMORY DECK</div>
+            </div>
+            <button id="deck-close-btn" class="deck-btn-small" type="button">[TAB] CLOSE</button>
+          </div>
+
+          <!-- Animated cassette reels window -->
+          <div class="cassette-window">
+            <div class="reel reel-left" id="reel-left"></div>
+            <div class="cassette-label">
+              <div class="cassette-title" id="cassette-label-title">TAPE 01 — TWIN PEAKS NOIR</div>
+              <div class="cassette-status" id="cassette-status">62 BPM · F MINOR DREAM-JAZZ</div>
+            </div>
+            <div class="reel reel-right" id="reel-right"></div>
+          </div>
+
+          <!-- Location Scene Switcher -->
+          <div class="deck-section">
+            <div class="section-label">LOCATION SCENE</div>
+            <div class="source-tabs" id="scene-switcher">
+              <button class="deck-toggle active" data-scene="dark-lake" type="button">01 LAKE</button>
+              <button class="deck-toggle" data-scene="zen-garden" type="button">02 ZEN</button>
+              <button class="deck-toggle" data-scene="sunset-beach" type="button">03 SUNSET</button>
+            </div>
+          </div>
+
+          <!-- Music Source Switcher: Built-in Tapes / Local Audio / Spotify Embed -->
+          <div class="deck-section">
+            <div class="section-label">MUSIC SOURCE</div>
+            <div class="source-tabs">
+              <button id="src-tab-builtin" class="deck-toggle active" type="button">TAPES</button>
+              <button id="src-tab-local" class="deck-toggle" type="button">LOCAL FILE</button>
+              <button id="src-tab-spotify" class="deck-toggle" type="button">SPOTIFY</button>
+            </div>
+
+            <!-- Panel 1: 4 Built-in Generative Cassette Tapes -->
+            <div id="music-panel-builtin" class="music-panel">
+              <div class="tape-grid" id="tape-grid">
+                <button class="deck-toggle active" data-tape="noir" type="button">01 NOIR</button>
+                <button class="deck-toggle" data-tape="lofiRhodes" type="button">02 LO-FI</button>
+                <button class="deck-toggle" data-tape="liminalDrone" type="button">03 DRONE</button>
+                <button class="deck-toggle" data-tape="dinerJazz" type="button">04 DINER</button>
+              </div>
+            </div>
+
+            <!-- Panel 2: Local MP3/WAV/OGG Tape Loader -->
+            <div id="music-panel-local" class="music-panel hidden">
+              <input id="local-audio-input" type="file" accept="audio/*" class="hidden" />
+              <div class="toggle-row">
+                <button id="local-load-btn" class="deck-toggle active" type="button">INSERT AUDIO FILE</button>
+                <button id="local-fx-btn" class="deck-toggle active" type="button">LO-FI FX: ON</button>
+              </div>
+              <div id="local-track-bar" class="local-track-bar hidden">
+                <span id="local-track-name" class="local-track-name">No tape loaded</span>
+                <div class="local-track-btns">
+                  <button id="local-play-btn" class="deck-btn-small" type="button">PAUSE</button>
+                  <button id="local-eject-btn" class="deck-btn-ghost" type="button">EJECT</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Panel 3: Full Spotify Account Login (OAuth PKCE + Web Playback SDK) -->
+            <div id="music-panel-spotify" class="music-panel hidden">
+              <!-- Logged-out setup view -->
+              <div id="spotify-auth-box" class="spotify-box">
+                <div class="spotify-hint">
+                  Full tracks via Spotify Premium. In
+                  <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noreferrer">Spotify Dashboard</a>,
+                  add Redirect URI:
+                  <code id="spotify-redirect-uri">http://127.0.0.1:5173/</code>
+                </div>
+                <div class="spotify-input-row">
+                  <input
+                    id="spotify-client-id-input"
+                    class="deck-input"
+                    type="text"
+                    placeholder="Paste Spotify App Client ID..."
+                    autocomplete="off"
+                  />
+                  <button id="spotify-connect-btn" class="deck-toggle active" type="button">LOGIN</button>
+                </div>
+              </div>
+
+              <!-- Logged-in full player controls -->
+              <div id="spotify-player-box" class="spotify-box hidden">
+                <div class="spotify-conn-row">
+                  <span id="spotify-conn-badge" class="spotify-badge">CONNECTED</span>
+                  <button id="spotify-logout-btn" class="deck-btn-ghost" type="button">LOG OUT</button>
+                </div>
+
+                <div class="spotify-input-row">
+                  <select id="spotify-playlist-select" class="deck-input">
+                    <option value="">Choose one of your playlists...</option>
+                  </select>
+                  <button id="spotify-play-playlist-btn" class="deck-btn-small" type="button">PLAY</button>
+                </div>
+
+                <div class="spotify-input-row">
+                  <input
+                    id="spotify-url-input"
+                    class="deck-input"
+                    type="text"
+                    placeholder="Or paste Spotify playlist / album / track URL..."
+                    autocomplete="off"
+                  />
+                  <button id="spotify-load-btn" class="deck-btn-small" type="button">PLAY</button>
+                </div>
+
+                <div class="spotify-transport">
+                  <div class="spotify-now-playing">
+                    <div id="spotify-track-name" class="spotify-track-name">No track playing</div>
+                    <div id="spotify-artist-name" class="spotify-artist-name">Pick a playlist or paste a link</div>
+                  </div>
+                  <div class="spotify-transport-btns">
+                    <button id="spotify-prev-btn" class="deck-btn-small" type="button" title="Previous">⏮</button>
+                    <button id="spotify-playpause-btn" class="deck-toggle active" type="button">PLAY</button>
+                    <button id="spotify-next-btn" class="deck-btn-small" type="button" title="Next">⏭</button>
+                  </div>
+                </div>
+              </div>
+
+              <div id="spotify-status" class="spotify-error hidden"></div>
+            </div>
+          </div>
+
+          <!-- Atmosphere toggles -->
+          <div class="deck-section">
+            <div class="section-label">ATMOSPHERE &amp; TAPE</div>
+            <div class="toggle-row">
+              <button id="toggle-rain-btn" class="deck-toggle" type="button">RAIN ON LAKE: OFF</button>
+              <button id="toggle-drift-btn" class="deck-toggle" type="button">DRIFT HUD: OFF</button>
+            </div>
+            <div class="toggle-row">
+              <button id="toggle-res-btn" class="deck-toggle" type="button">PS1 RES: CLASSIC</button>
+              <button id="toggle-captions-btn" class="deck-toggle active" type="button">WHISPERS: ON</button>
+            </div>
+            <div class="toggle-row">
+              <button id="toggle-cam-drift-btn" class="deck-toggle" type="button">DRIFT CAM: OFF</button>
+              <button id="toggle-fullscreen-btn" class="deck-toggle" type="button">FULLSCREEN: OFF</button>
+            </div>
+          </div>
+
+          <!-- Mixer Faders -->
+          <div class="deck-section">
+            <div class="section-label">SOUND MIXER</div>
+            <div class="fader-group">
+              <label for="fader-music">MUSIC LEVEL <span id="val-music">85%</span></label>
+              <input id="fader-music" type="range" min="0" max="100" value="85" />
+            </div>
+            <div class="fader-group">
+              <label for="fader-ambience"><span id="label-ambience">LAKE, PINES &amp; CABIN</span> <span id="val-ambience">80%</span></label>
+              <input id="fader-ambience" type="range" min="0" max="100" value="80" />
+            </div>
+            <div class="fader-group">
+              <label for="fader-rain">RAINFALL <span id="val-rain">70%</span></label>
+              <input id="fader-rain" type="range" min="0" max="100" value="70" />
+            </div>
+            <div class="fader-group">
+              <label for="fader-hiss">TAPE HISS &amp; WARMTH <span id="val-hiss">45%</span></label>
+              <input id="fader-hiss" type="range" min="0" max="100" value="45" />
+            </div>
+          </div>
+
+          <!-- Active Musical Stems Indicator (click unlocked stems to toggle) -->
+          <div class="deck-section">
+            <div class="section-label">ACTIVE STEMS <span class="label-hint">(CLICK TO MUTE)</span></div>
+            <div class="stems-grid" id="stems-grid"></div>
+          </div>
+
+          <!-- Recovered Memory Relics Shelf -->
+          <div class="deck-section">
+            <div class="section-label"><span id="relic-section-label">RECOVERED MEMORIES</span> (<span id="relic-count">0/6</span>)</div>
+            <div class="relic-list" id="relic-list"></div>
+          </div>
+
+          <div class="deck-footer">
+            <span id="deck-scene-stat">CAUGHT FISH: <strong id="fish-count">0</strong></span>
+            <button id="reset-memory-btn" class="deck-btn-ghost" type="button">ERASE TAPE</button>
+          </div>
+        </div>
+      </aside>
+
+      <!-- Opening / Pause Screen -->
+      <div id="title-overlay">
+        <div class="title-card">
+          <div class="title-tape-code" id="title-tape-code">VHS-C · 02:14 AM · SCENE 01</div>
+          <h1>STILLWATER TAPE</h1>
+          <p class="title-desc" id="title-desc">
+            A dark lake at night. An old wooden dock. One light still burning in the cabin.
+            Cast into the fog and see what surfaces.
+          </p>
+          <button id="enter-btn" type="button">PRESS PLAY</button>
+          <div class="controls-grid">
+            <div><kbd>W A S D</kbd> Walk</div>
+            <div><kbd>Mouse</kbd> Look around</div>
+            <div><kbd>Click (Hold)</kbd> Cast / Rake / Skip</div>
+            <div><kbd>F</kbd> Equip Tool</div>
+            <div><kbd>C</kbd> Ambient Drift Cam</div>
+            <div><kbd>TAB</kbd> Pocket Tape Deck</div>
+          </div>
+          <div class="headphones-note">Best experienced slowly, with headphones.</div>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

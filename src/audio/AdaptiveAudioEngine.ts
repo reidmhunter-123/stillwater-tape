@@ -177,6 +177,8 @@ export class AdaptiveAudioEngine {
   private lakePanner!: PannerNode;
   private lakeGain!: GainNode;
   private surfGain!: GainNode;
+  private winterWindGain!: GainNode;
+  private trainRumbleGain!: GainNode;
   private cabinPanner!: PannerNode;
   private cabinFilter!: BiquadFilterNode;
   private cabinGain!: GainNode;
@@ -184,6 +186,9 @@ export class AdaptiveAudioEngine {
   private pinePanner!: PannerNode;
   private rainTarget = 0;
   private fireCrackleTimer: number | null = null;
+  private trainClackTimer: number | null = null;
+  private trainSpeedRatio = 0; // 0 stopped -> 1 cruising
+  private trainClackPhase = 0;
   private externalMusicPlaying = false;
   private activeSceneId: SceneId = 'dark-lake';
 
@@ -252,6 +257,8 @@ export class AdaptiveAudioEngine {
     this.schedulerTimer = window.setInterval(() => this.scheduleAhead(), 75);
     // Gentle sporadic wood fire crackle pops inside the cabin hearth
     this.fireCrackleTimer = window.setInterval(() => this.maybePlayFireCrackle(), 320);
+    // Rhythmic steel rail clack-clack cadence when the midnight snow train is moving
+    this.trainClackTimer = window.setInterval(() => this.tickTrainRailClack(), 190);
   }
 
   public isStarted(): boolean {
@@ -413,6 +420,8 @@ export class AdaptiveAudioEngine {
       // Soft bamboo water basin replaces lake lapping; silence cabin radio, hearth & ocean surf
       this.lakeGain.gain.setTargetAtTime(0.065, now, 0.7);
       this.surfGain.gain.setTargetAtTime(0.0, now, 0.7);
+      this.winterWindGain.gain.setTargetAtTime(0.0, now, 0.7);
+      this.trainRumbleGain.gain.setTargetAtTime(0.0, now, 0.7);
       this.cabinGain.gain.setTargetAtTime(0.0, now, 0.6);
       this.fireGain.gain.setTargetAtTime(0.0, now, 0.6);
       this.rainMuffleFilter.frequency.setTargetAtTime(4200, now, 0.6);
@@ -420,15 +429,37 @@ export class AdaptiveAudioEngine {
       // Rolling crashing ocean surf + airy coastal breeze; silence lake dock, cabin radio & hearth
       this.lakeGain.gain.setTargetAtTime(0.0, now, 0.7);
       this.surfGain.gain.setTargetAtTime(0.36, now, 0.8);
+      this.winterWindGain.gain.setTargetAtTime(0.0, now, 0.7);
+      this.trainRumbleGain.gain.setTargetAtTime(0.0, now, 0.7);
       this.cabinGain.gain.setTargetAtTime(0.0, now, 0.6);
       this.fireGain.gain.setTargetAtTime(0.0, now, 0.6);
       this.rainMuffleFilter.frequency.setTargetAtTime(5800, now, 0.6);
+    } else if (sceneId === 'snow-station') {
+      // Hushed deadened midnight winter wind + muffled stillness; silence lake/surf/cabin
+      this.lakeGain.gain.setTargetAtTime(0.0, now, 0.7);
+      this.surfGain.gain.setTargetAtTime(0.0, now, 0.7);
+      this.winterWindGain.gain.setTargetAtTime(0.24, now, 0.8);
+      this.cabinGain.gain.setTargetAtTime(0.0, now, 0.6);
+      this.fireGain.gain.setTargetAtTime(0.0, now, 0.6);
+      this.rainMuffleFilter.frequency.setTargetAtTime(1400, now, 0.6);
     } else {
       this.lakeGain.gain.setTargetAtTime(0.17, now, 0.7);
       this.surfGain.gain.setTargetAtTime(0.0, now, 0.7);
+      this.winterWindGain.gain.setTargetAtTime(0.0, now, 0.7);
+      this.trainRumbleGain.gain.setTargetAtTime(0.0, now, 0.7);
       this.applyWorldShift(this.worldShift);
       this.setIndoors(this.indoors);
     }
+  }
+
+  public setTrainMotionAudio(speedRatio: number, aboard: boolean): void {
+    this.trainSpeedRatio = Math.max(0, Math.min(1, speedRatio));
+    if (!this.started || !this.ctx || this.activeSceneId !== 'snow-station') return;
+    const now = this.ctx.currentTime;
+    const rumbleLevel = aboard ? 0.14 + this.trainSpeedRatio * 0.28 : this.trainSpeedRatio * 0.16;
+    this.trainRumbleGain.gain.setTargetAtTime(rumbleLevel, now, 0.25);
+    // Inside the cozy train coach, winter blizzard wind softens slightly
+    this.winterWindGain.gain.setTargetAtTime(aboard ? 0.11 : 0.24, now, 0.45);
   }
 
   public setIndoors(indoors: boolean): void {
@@ -550,6 +581,37 @@ export class AdaptiveAudioEngine {
         creak.start(now + 0.02);
         creak.stop(now + 0.22);
       }
+    } else if (surface === 'snow') {
+      // Crisp, dry, deeply satisfying fresh-snow crunch footstep
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.whiteNoiseBuffer;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(1650 + Math.random() * 550, now);
+      bp.frequency.exponentialRampToValueAtTime(920, now + 0.14);
+      bp.Q.value = 1.9;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(0.16, now + 0.022);
+      g.gain.linearRampToValueAtTime(0.11, now + 0.08);
+      g.gain.exponentialRampToValueAtTime(0.0008, now + 0.17);
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(this.foleyBus);
+      src.start(now, Math.random() * 1.5, 0.2);
+
+      // Soft muffled snow compression thud underneath
+      const thud = this.ctx.createOscillator();
+      const tg = this.ctx.createGain();
+      thud.type = 'sine';
+      thud.frequency.setValueAtTime(78, now);
+      thud.frequency.exponentialRampToValueAtTime(36, now + 0.08);
+      tg.gain.setValueAtTime(0.08, now);
+      tg.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+      thud.connect(tg);
+      tg.connect(this.foleyBus);
+      thud.start(now);
+      thud.stop(now + 0.1);
     } else {
       // Damp pine-needle earth crunch
       const src = this.ctx.createBufferSource();
@@ -741,6 +803,92 @@ export class AdaptiveAudioEngine {
     const freq = notes[pitchIndex !== undefined ? pitchIndex % notes.length : Math.floor(Math.random() * notes.length)];
     this.triggerVibraphoneNote(freq, now, 4.2, 0.16, this.reverbSend);
     this.triggerVibraphoneNote(freq * 1.5, now + 0.12, 3.2, 0.06, this.reverbSend);
+  }
+
+  public playTrainHorn(distant = true): void {
+    if (!this.started || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    // Classic haunting 3-tone North American nocturnal train horn chord (F3 + Ab3 + C4) in lush snow fog reverb
+    const tones = [174.61, 207.65, 261.63];
+    const level = distant ? 0.075 : 0.11;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = distant ? 720 : 1250;
+    filter.connect(this.reverbSend);
+    filter.connect(this.foleyBus);
+
+    for (const f of tones) {
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(f * 0.992, now);
+      osc.frequency.linearRampToValueAtTime(f, now + 0.35);
+      osc.detune.value = (Math.random() - 0.5) * 10;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(level / tones.length, now + 0.45);
+      g.gain.setValueAtTime(level / tones.length, now + 1.55);
+      g.gain.exponentialRampToValueAtTime(0.0004, now + 2.8);
+      osc.connect(g);
+      g.connect(filter);
+      osc.start(now);
+      osc.stop(now + 2.9);
+    }
+  }
+
+  public playTrainAirBrake(): void {
+    if (!this.started || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    // Soft pneumatic air-brake hiss as the midnight train settles at the snow platform
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.whiteNoiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(2200, now);
+    bp.frequency.exponentialRampToValueAtTime(1100, now + 1.25);
+    bp.Q.value = 1.4;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.11, now + 0.15);
+    g.gain.exponentialRampToValueAtTime(0.0005, now + 1.35);
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(this.foleyBus);
+    g.connect(this.reverbSend);
+    src.start(now, Math.random(), 1.45);
+  }
+
+  public playStationBell(): void {
+    if (!this.started || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    // Frosted brass station platform bell ringing twice across the snowy woods
+    for (let strike = 0; strike < 2; strike++) {
+      const t = now + strike * 0.55;
+      this.triggerVibraphoneNote(698.46, t, 2.8, 0.18, this.reverbSend);
+      this.triggerVibraphoneNote(1396.9, t, 1.4, 0.06, this.reverbSend);
+    }
+  }
+
+  public playPayphoneRing(): void {
+    if (!this.started || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    // Vintage muffled rotary telephone ring + soft receiver lift click
+    this.playShortNoiseBurst(now, 880, 0.03, 0.14);
+    const osc1 = this.ctx.createOscillator();
+    const osc2 = this.ctx.createOscillator();
+    osc1.frequency.value = 440;
+    osc2.frequency.value = 480;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.0005, now + 0.08);
+    g.gain.linearRampToValueAtTime(0.045, now + 0.12);
+    g.gain.setValueAtTime(0.045, now + 1.1);
+    g.gain.exponentialRampToValueAtTime(0.0004, now + 1.35);
+    osc1.connect(g);
+    osc2.connect(g);
+    g.connect(this.reverbSend);
+    osc1.start(now + 0.08);
+    osc2.start(now + 0.08);
+    osc1.stop(now + 1.4);
+    osc2.stop(now + 1.4);
   }
 
   public playStoneSkip(bounceIndex: number): void {
@@ -950,6 +1098,10 @@ export class AdaptiveAudioEngine {
     if (this.fireCrackleTimer !== null) {
       window.clearInterval(this.fireCrackleTimer);
       this.fireCrackleTimer = null;
+    }
+    if (this.trainClackTimer !== null) {
+      window.clearInterval(this.trainClackTimer);
+      this.trainClackTimer = null;
     }
     if (this.ctx) {
       this.ctx.close().catch(() => {});
@@ -1197,6 +1349,41 @@ export class AdaptiveAudioEngine {
     surfLowSrc.start();
     surfFoamSrc.start();
 
+    // 1c. Hushed Midnight Winter Wind & Train Bogie Rumble (Scene 04: Snow Station)
+    const winterSrc = ctx.createBufferSource();
+    winterSrc.buffer = this.pinkNoiseBuffer;
+    winterSrc.loop = true;
+    const winterFilter = ctx.createBiquadFilter();
+    winterFilter.type = 'bandpass';
+    winterFilter.frequency.value = 340;
+    winterFilter.Q.value = 1.8;
+    const winterLfo = ctx.createOscillator();
+    winterLfo.frequency.value = 0.09;
+    const winterDepth = ctx.createGain();
+    winterDepth.gain.value = 140;
+    winterLfo.connect(winterDepth);
+    winterDepth.connect(winterFilter.frequency);
+    winterLfo.start();
+    this.winterWindGain = ctx.createGain();
+    this.winterWindGain.gain.value = 0;
+    winterSrc.connect(winterFilter);
+    winterFilter.connect(this.winterWindGain);
+    this.winterWindGain.connect(this.ambienceBus);
+    winterSrc.start();
+
+    const rumbleSrc = ctx.createBufferSource();
+    rumbleSrc.buffer = this.brownNoiseBuffer;
+    rumbleSrc.loop = true;
+    const rumbleFilter = ctx.createBiquadFilter();
+    rumbleFilter.type = 'lowpass';
+    rumbleFilter.frequency.value = 165;
+    this.trainRumbleGain = ctx.createGain();
+    this.trainRumbleGain.gain.value = 0;
+    rumbleSrc.connect(rumbleFilter);
+    rumbleFilter.connect(this.trainRumbleGain);
+    this.trainRumbleGain.connect(this.ambienceBus);
+    rumbleSrc.start();
+
     // 2. Spatial Pine Wind sighing in the treetops
     this.pinePanner = ctx.createPanner();
     this.pinePanner.panningModel = 'HRTF';
@@ -1352,6 +1539,36 @@ export class AdaptiveAudioEngine {
   }
 
   // -------------------- Musical Dream-Jazz Scheduler --------------------
+
+  private tickTrainRailClack(): void {
+    if (
+      !this.started ||
+      !this.ctx ||
+      this.activeSceneId !== 'snow-station' ||
+      this.trainSpeedRatio < 0.12 ||
+      this.ctx.state !== 'running'
+    ) {
+      return;
+    }
+    // Iconic hypnotic train rail pattern: clack-clack ... pause ... clack-clack
+    this.trainClackPhase = (this.trainClackPhase + 1) % 6;
+    if (this.trainClackPhase !== 0 && this.trainClackPhase !== 1) return;
+
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(this.trainClackPhase === 0 ? 118 : 102, now);
+    osc.frequency.exponentialRampToValueAtTime(46, now + 0.07);
+    const amp = 0.14 * this.trainSpeedRatio * this.mixer.ambience;
+    g.gain.setValueAtTime(0.0005, now);
+    g.gain.linearRampToValueAtTime(amp, now + 0.008);
+    g.gain.exponentialRampToValueAtTime(0.0005, now + 0.09);
+    osc.connect(g);
+    g.connect(this.foleyBus);
+    osc.start(now);
+    osc.stop(now + 0.11);
+  }
 
   private maybePlayFireCrackle(): void {
     if (

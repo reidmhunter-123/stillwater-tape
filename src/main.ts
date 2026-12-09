@@ -12,6 +12,7 @@ import { DesktopInputProvider } from './input/DesktopInputProvider';
 import { InputManager } from './input/InputManager';
 import { PS1Pipeline } from './rendering/PS1Pipeline';
 import { DarkLakeScene } from './scenes/DarkLakeScene';
+import { SnowStationScene } from './scenes/SnowStationScene';
 import { SunsetBeachScene } from './scenes/SunsetBeachScene';
 import { ZenGardenScene } from './scenes/ZenGardenScene';
 import { PocketTapeDeckUI } from './ui/PocketTapeDeckUI';
@@ -49,7 +50,9 @@ class StillwaterApp {
   private readonly lakeScene: DarkLakeScene;
   private readonly zenScene: ZenGardenScene;
   private readonly beachScene: SunsetBeachScene;
+  private readonly snowScene: SnowStationScene;
   private activeSceneId: SceneId = 'dark-lake';
+  private payphoneIndex = 0;
   private readonly player: FirstPersonController;
   private readonly cameraDrift: AmbientCameraDrift;
   private readonly fishing: FishingSystem;
@@ -165,6 +168,102 @@ class StillwaterApp {
       },
     });
 
+    // Scene 04: Midnight Snowbound Train Stop + Boardable Moving Vintage Train
+    this.snowScene = new SnowStationScene({
+      onInteractBenchSit: (seatPos, facingYaw) => {
+        const sat = this.player.toggleSit(seatPos, facingYaw);
+        this.audio.playUiClick();
+        if (sat) {
+          this.showNotice('Sitting on the frosted bench. Watch the snowfall or wait for the train.');
+        }
+      },
+      onInteractTrainSeat: (seatPos, facingYaw) => {
+        const sat = this.player.toggleSit(seatPos, facingYaw);
+        this.audio.playUiClick();
+        if (sat) {
+          this.showNotice('Seated by the train window. Press [ESC] for side-monitor view or [E] at door to exit.');
+        }
+      },
+      onPickupTicket: () => {
+        this.audio.playBeachMemoryChime();
+        this.pipeline.pulseMemoryGlitch(0.55);
+        this.tapeDeck.showWhisper(
+          'FROSTED TRAIN TICKET',
+          '"STILLWATER LINE · 02:14 AM · ONE WAY. Step up to the open train door when it stops at the platform."',
+          7400
+        );
+      },
+      onBoardTrain: (aboardPos, facingYaw) => {
+        this.audio.playDoorUnlock();
+        this.pipeline.pulseMemoryGlitch(0.5);
+        this.player.spawn(aboardPos, facingYaw, 0, this.snowScene);
+        this.refreshDriftWaypoints();
+        this.tapeDeck.showWhisper(
+          'ABOARD THE MIDNIGHT TRAIN',
+          'Warm velvet seats and swaying brass lamps. Sit by a window ([E]) or pull the stop cord at the door whenever you want to return.',
+          7800
+        );
+      },
+      onExitTrain: (platformPos, facingYaw) => {
+        this.audio.playDoorCreak(true);
+        this.player.spawn(platformPos, facingYaw, 0, this.snowScene);
+        this.refreshDriftWaypoints();
+        this.showNotice('Stepped back out onto the snowy Stillwater Station platform.');
+      },
+      onNeedTicket: () => {
+        this.audio.playUiClick();
+        this.showNotice('You need a Train Ticket to board — check the glowing ticket ledge inside the shelter!');
+      },
+      onRequestTrainStop: () => {
+        this.audio.playStationBell();
+        this.tapeDeck.showWhisper(
+          'STOP CORD PULLED',
+          'Next stop: Stillwater Station. Slowing through the snowy pines...',
+          5200
+        );
+      },
+      onRingStationBell: (summoned) => {
+        this.audio.playStationBell();
+        this.showNotice(
+          summoned
+            ? 'The brass bell rings across the snowy pines. A distant headlight answers down the tracks...'
+            : 'The frosted brass bell echoes softly into the snowfall.'
+        );
+      },
+      onAnswerPayphone: () => {
+        this.audio.playPayphoneRing();
+        this.pipeline.pulseMemoryGlitch(0.45);
+        const lines = [
+          'Cold plastic against your ear. Only faint snow static and the distant rhythm of steel rails...',
+          'A quiet recorded voice: "The 2:14 train to Stillwater departs on time. You may stay aboard as long as you wish."',
+          'Somewhere far down the wire, a warm jazz saxophone fades beneath the snowstorm.',
+        ];
+        const line = lines[this.payphoneIndex % lines.length];
+        this.payphoneIndex++;
+        this.tapeDeck.showWhisper('SNOWY PAYPHONE', line, 6800);
+      },
+      onTrainHorn: (distant) => {
+        if (this.activeSceneId === 'snow-station' && this.hasEntered) {
+          this.audio.playTrainHorn(distant);
+        }
+      },
+      onTrainBrake: () => {
+        if (this.activeSceneId === 'snow-station' && this.hasEntered) {
+          this.audio.playTrainAirBrake();
+        }
+      },
+      onTrainMotionAudio: (speedRatio, aboard) => {
+        if (this.activeSceneId === 'snow-station') {
+          this.audio.setTrainMotionAudio(speedRatio, aboard);
+        }
+      },
+      onTrainNotice: (text) => {
+        if (this.activeSceneId === 'snow-station' && this.hasEntered) {
+          this.showNotice(text);
+        }
+      },
+    });
+
     // Hands-off cinematic Ambient Camera Drift controller
     this.cameraDrift = new AmbientCameraDrift();
     this.cameraDrift.setWaypoints(this.lakeScene.getDriftWaypoints(false), 74);
@@ -172,6 +271,9 @@ class StillwaterApp {
     // First-person controller consuming ONLY normalized InputState
     this.player = new FirstPersonController(this.camera, (step) => {
       this.audio.playFootstep(step.surface);
+      if (this.activeSceneId === 'snow-station' && step.surface === 'snow') {
+        this.snowScene.leaveSnowFootprint(step.position, this.player.yaw);
+      }
     });
     const spawn = this.lakeScene.getSpawnPoint();
     this.player.spawn(spawn.position, spawn.yaw, spawn.pitch, this.lakeScene);
@@ -311,6 +413,12 @@ class StillwaterApp {
           'Walk as far east or west as you want. Press [F] to skip flat stones across the glowing waves.',
           6800
         );
+      } else if (this.activeSceneId === 'snow-station') {
+        this.tapeDeck.showWhisper(
+          'TAPE 04 · SNOWBOUND STATION',
+          'Pick up the frosted train ticket inside the shelter and board the midnight train when it arrives.',
+          7200
+        );
       } else {
         this.tapeDeck.showWhisper(
           'TAPE 01 · SIDE A',
@@ -324,6 +432,7 @@ class StillwaterApp {
   private getActiveScene(): LiminalScene {
     if (this.activeSceneId === 'zen-garden') return this.zenScene;
     if (this.activeSceneId === 'sunset-beach') return this.beachScene;
+    if (this.activeSceneId === 'snow-station') return this.snowScene;
     return this.lakeScene;
   }
 
@@ -363,6 +472,12 @@ class StillwaterApp {
           'Where the highway ends. Endless shoreline, rolling sunset surf, and flat stones to skip ([F]).',
           6800
         );
+      } else if (nextSceneId === 'snow-station') {
+        this.tapeDeck.showWhisper(
+          'TAPE 04 · SNOWBOUND STATION',
+          'Fresh snow on weathered timber. Find the frosted ticket in the shelter to board the midnight train.',
+          7200
+        );
       } else {
         this.tapeDeck.showWhisper(
           'TAPE 01 · THE DARK LAKE',
@@ -378,6 +493,11 @@ class StillwaterApp {
       this.cameraDrift.setWaypoints(this.zenScene.getDriftWaypoints(), 68);
     } else if (this.activeSceneId === 'sunset-beach') {
       this.cameraDrift.setWaypoints(this.beachScene.getDriftWaypoints(this.player.position.x), 76);
+    } else if (this.activeSceneId === 'snow-station') {
+      this.cameraDrift.setWaypoints(
+        this.snowScene.getDriftWaypoints(),
+        this.snowScene.isAboardTrain() ? 52 : 76
+      );
     } else {
       const canEnterCabin = this.memory.hasRelic('motelKey') || this.lakeScene.isCabinDoorOpen();
       if (canEnterCabin && this.driftActive && !this.lakeScene.isCabinDoorOpen()) {
@@ -418,6 +538,7 @@ class StillwaterApp {
     this.lakeScene.setRainEnabled(atmo.rainEnabled);
     this.zenScene.setRainEnabled(atmo.rainEnabled);
     this.beachScene.setRainEnabled(atmo.rainEnabled);
+    this.snowScene.setRainEnabled(atmo.rainEnabled);
     this.lakeScene.applyWorldShift(shift);
     this.lakeScene.syncRelicDisplay(this.memory.getDiscoveredRelics());
     this.lakeScene.updateCabinDoorPrompt(this.memory.hasRelic('motelKey'));
@@ -446,7 +567,10 @@ class StillwaterApp {
         ? '[F] Rake'
         : this.activeSceneId === 'sunset-beach'
           ? '[F] Stone'
-          : '[F] Rod';
+          : this.activeSceneId === 'snow-station'
+            ? '[E] Interact'
+            : '[F] Rod';
+    this.hintRainEl.textContent = this.activeSceneId === 'snow-station' ? '[R] Blizzard' : '[R] Rain';
     this.hintRainEl.classList.toggle('lit', atmo.rainEnabled);
     this.hintCamEl?.classList.toggle('lit', atmo.cameraDrift);
     this.hintDriftEl.classList.toggle('lit', atmo.driftMode);
@@ -456,8 +580,14 @@ class StillwaterApp {
         ? 'SIDE B · ZEN GARDEN'
         : this.activeSceneId === 'sunset-beach'
           ? 'TAPE 03 · SUNSET SHORE'
-          : 'SIDE A · DARK LAKE';
-    const rainTag = atmo.rainEnabled ? ' · RAIN' : '';
+          : this.activeSceneId === 'snow-station'
+            ? 'TAPE 04 · SNOW STATION'
+            : 'SIDE A · DARK LAKE';
+    const rainTag = atmo.rainEnabled
+      ? this.activeSceneId === 'snow-station'
+        ? ' · BLIZZARD'
+        : ' · RAIN'
+      : '';
     const camTag = atmo.cameraDrift ? ' · DRIFT CAM' : '';
     const memTag =
       this.activeSceneId === 'dark-lake' && shift.discoveredCount > 0
@@ -479,6 +609,13 @@ class StillwaterApp {
       if (this.titleDescEl) {
         this.titleDescEl.textContent =
           'An endless twilight shoreline where the sun never finishes setting. Walk along the foaming surf or skip flat stones into the horizon.';
+      }
+    } else if (this.activeSceneId === 'snow-station') {
+      document.title = 'STILLWATER TAPE — 04: Snowbound Station';
+      if (this.titleTapeCodeEl) this.titleTapeCodeEl.textContent = 'VHS-C · 02:14 AM · SCENE 04';
+      if (this.titleDescEl) {
+        this.titleDescEl.textContent =
+          'A quiet snow-drifted timber train stop under sodium-amber lamps. Find a ticket and board the midnight train into the winter pines.';
       }
     } else {
       document.title = 'STILLWATER TAPE — 01: The Dark Lake';
@@ -806,7 +943,7 @@ class StillwaterApp {
           } else {
             this.promptBarEl.classList.add('hidden');
           }
-        } else {
+        } else if (this.activeSceneId === 'sunset-beach') {
           // Scene 03: Infinite Sunset Beach stone skipping & exploration loop
           this.inspectBarEl.classList.add('hidden');
           const stoneHud = this.stoneSkipping.update(dt, this.elapsed, input, this.player);
@@ -826,6 +963,30 @@ class StillwaterApp {
             this.promptBarEl.textContent = promptText;
             this.promptBarEl.classList.remove('hidden');
           } else if (promptText && stoneHud.charging) {
+            this.promptBarEl.textContent = promptText;
+            this.promptBarEl.classList.remove('hidden');
+          } else {
+            this.promptBarEl.classList.add('hidden');
+          }
+        } else {
+          // Scene 04: Midnight Snowbound Train Stop & Riding Train loop
+          this.inspectBarEl.classList.add('hidden');
+          this.hintRodEl.classList.toggle('lit', this.snowScene.hasTrainTicket());
+
+          const trainHint = this.snowScene.isAboardTrain()
+            ? 'Riding the midnight train  ·  [E] Window seat or Stop cord at door'
+            : !this.inputManager.isCaptureActive()
+              ? 'Mouse free for other monitors  ·  Click station to look around'
+              : '';
+
+          const promptText =
+            this.noticeTimer > 0
+              ? this.noticeText
+              : nearestInteract
+                ? nearestInteract.label
+                : trainHint;
+
+          if (promptText && !this.memory.getAtmosphere().driftMode) {
             this.promptBarEl.textContent = promptText;
             this.promptBarEl.classList.remove('hidden');
           } else {

@@ -1,6 +1,6 @@
 import type * as THREE from 'three';
 
-export type SurfaceType = 'wood' | 'earth' | 'stone';
+export type SurfaceType = 'wood' | 'earth' | 'stone' | 'snow';
 
 export type StemId =
   | 'padBass'
@@ -17,7 +17,7 @@ export type RelicId =
   | 'dinerMug'
   | 'matchbook';
 
-export type SceneId = 'dark-lake' | 'zen-garden' | 'sunset-beach';
+export type SceneId = 'dark-lake' | 'zen-garden' | 'sunset-beach' | 'snow-station';
 
 export type ResolutionPreset = 'ultra' | 'classic' | 'dream';
 

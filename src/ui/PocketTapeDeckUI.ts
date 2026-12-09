@@ -285,7 +285,9 @@ export class PocketTapeDeckUI {
         ? 'COURTYARD RAIN'
         : atmo.activeScene === 'sunset-beach'
           ? 'COASTAL RAIN'
-          : 'RAIN ON LAKE';
+          : atmo.activeScene === 'snow-station'
+            ? 'HEAVY BLIZZARD'
+            : 'RAIN ON LAKE';
     this.rainBtn.textContent = `${rainLabel}: ${atmo.rainEnabled ? 'ON' : 'OFF'}`;
     this.rainBtn.classList.toggle('active', atmo.rainEnabled);
 
@@ -295,7 +297,9 @@ export class PocketTapeDeckUI {
           ? 'BAMBOO, WIND & BASIN'
           : atmo.activeScene === 'sunset-beach'
             ? 'OCEAN SURF & BREEZE'
-            : 'LAKE, PINES & CABIN';
+            : atmo.activeScene === 'snow-station'
+              ? 'WINTER WIND & RAILS'
+              : 'LAKE, PINES & CABIN';
     }
 
     if (this.relicSectionLabel) {
@@ -308,6 +312,8 @@ export class PocketTapeDeckUI {
         this.deckSceneStat.innerHTML = 'SCENE: <strong>ZEN COURTYARD</strong>';
       } else if (atmo.activeScene === 'sunset-beach') {
         this.deckSceneStat.innerHTML = 'SCENE: <strong>INFINITE SHORE</strong>';
+      } else if (atmo.activeScene === 'snow-station') {
+        this.deckSceneStat.innerHTML = 'SCENE: <strong>SNOW STATION</strong>';
       } else {
         this.deckSceneStat.innerHTML = `CAUGHT FISH: <strong id="fish-count">${this.memory.getFishCaught()}</strong>`;
       }

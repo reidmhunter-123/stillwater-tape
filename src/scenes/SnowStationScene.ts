@@ -1,0 +1,1231 @@
+import * as THREE from 'three';
+import type { DriftWaypoint } from '../core/AmbientCameraDrift';
+import type {
+  InteractableTarget,
+  LiminalScene,
+  SpatialAnchors,
+  SurfaceType,
+  WalkableResult,
+  WorldShiftState,
+} from '../core/types';
+import { applyPS1VertexSnap } from '../rendering/PS1Material';
+import { createProceduralTextures, type TextureBundle } from '../rendering/ProceduralTextures';
+
+const WINTER_SKY_VERTEX = /* glsl */ `
+varying vec3 vDir;
+void main() {
+  vDir = normalize(position);
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}
+`;
+
+const WINTER_SKY_FRAGMENT = /* glsl */ `
+precision highp float;
+uniform vec3 uFogColor;
+varying vec3 vDir;
+
+void main() {
+  vec3 d = normalize(vDir);
+  float h = clamp(d.y, 0.0, 1.0);
+  // Overcast snowy midnight sky: slightly luminous blue-slate snow-cloud bounce near horizon
+  vec3 horizon = uFogColor * 1.25;
+  vec3 zenith = vec3(0.012, 0.018, 0.036);
+  vec3 sky = mix(horizon, zenith, pow(h, 0.6));
+
+  // Faint veiled winter moon behind snow clouds
+  vec3 moonDir = normalize(vec3(-0.32, 0.36, -0.87));
+  float mDot = max(dot(d, moonDir), 0.0);
+  sky += vec3(0.42, 0.52, 0.72) * (pow(mDot, 12.0) * 0.06 + pow(mDot, 90.0) * 0.08);
+
+  gl_FragColor = vec4(sky, 1.0);
+}
+`;
+
+export type TrainCycleState =
+  | 'away'
+  | 'approaching'
+  | 'stopped'
+  | 'departing'
+  | 'riding_departing'
+  | 'riding_cruising'
+  | 'riding_returning';
+
+export interface SnowStationCallbacks {
+  onInteractBenchSit: (seatPos: THREE.Vector3, facingYaw: number) => void;
+  onInteractTrainSeat: (seatPos: THREE.Vector3, facingYaw: number) => void;
+  onPickupTicket: () => void;
+  onBoardTrain: (aboardPos: THREE.Vector3, facingYaw: number) => void;
+  onExitTrain: (platformPos: THREE.Vector3, facingYaw: number) => void;
+  onNeedTicket: () => void;
+  onRequestTrainStop: () => void;
+  onRingStationBell: (summoned: boolean) => void;
+  onAnswerPayphone: () => void;
+  onTrainHorn: (distant: boolean) => void;
+  onTrainBrake: () => void;
+  onTrainMotionAudio: (speedRatio: number, aboard: boolean) => void;
+  onTrainNotice: (text: string) => void;
+}
+
+interface SceneryProp {
+  obj: THREE.Object3D;
+  baseX: number;
+  side: 'north' | 'south';
+}
+
+/**
+ * Scene 04: The Midnight Snowbound Train Stop
+ * Features a snow-drifted timber platform under flickering sodium-amber lamps,
+ * crunchy snow footprints, frosted bench, snowy payphone, collectible Train Ticket,
+ * brass signal bell, and a live 3-car vintage PS1 passenger train that comes and goes.
+ * Board with your ticket to ride inside the warm swaying velvet coach while an endless
+ * snowy pine wilderness scrolls past both windows—and pull the stop cord whenever you want to exit!
+ */
+export class SnowStationScene implements LiminalScene {
+  public readonly id = 'snow-station';
+  public readonly title = '04 · SNOWBOUND STATION';
+  public readonly scene: THREE.Scene;
+
+  private readonly textures: TextureBundle;
+  private readonly callbacks: SnowStationCallbacks;
+  private readonly fog: THREE.FogExp2;
+
+  // World root groups for seamless Platform vs. Riding Train transition
+  private readonly stationGroup = new THREE.Group();
+  private readonly trainGroup = new THREE.Group();
+  private readonly ridingSceneryGroup = new THREE.Group();
+  private readonly footprintGroup = new THREE.Group();
+
+  // Dynamic train & station elements
+  private readonly trainDoorMesh: THREE.Mesh;
+  private readonly trainLamps: THREE.PointLight[] = [];
+  private readonly stationLampLights: THREE.PointLight[] = [];
+  private readonly crossingLights: THREE.MeshBasicMaterial[] = [];
+  private readonly ticketMesh: THREE.Mesh;
+  private readonly ridingProps: SceneryProp[] = [];
+
+  // Persistent fresh snow bootprints ring buffer
+  private readonly footprints: THREE.Mesh[] = [];
+  private footprintCursor = 0;
+  private footprintLeftToggle = false;
+
+  // Falling snow particles (gentle snowfall by default; [R] boosts into heavy blizzard!)
+  private readonly snowLines: THREE.LineSegments;
+  private readonly snowMaterial: THREE.LineBasicMaterial;
+  private readonly snowPositions: Float32Array;
+  private readonly snowFlakes: { x: number; y: number; z: number; vy: number; phase: number }[] = [];
+  private blizzardTarget = 0;
+  private blizzardCurrent = 0;
+
+  // Train state machine
+  private trainState: TrainCycleState = 'approaching';
+  private stateTimer = 0;
+  private trainWorldX = -72; // Starts approaching shortly after entering so player sees it arrive!
+  private trainSpeed = 0;    // Current speed in m/s (0..18)
+  private doorOpenRatio = 0; // 0 closed -> 1 open
+  private hornPlayedForCycle = false;
+  private brakePlayedForCycle = false;
+
+  // Player progression & state in Scene 04
+  private hasTicket = false;
+  private aboardTrain = false;
+
+  // Contextual interactables
+  private readonly interactables: InteractableTarget[] = [];
+  private readonly ticketInteractable: InteractableTarget;
+  private readonly boardInteractable: InteractableTarget;
+  private readonly coachDoorInteractable: InteractableTarget;
+
+  private readonly spatialAnchors: SpatialAnchors = {
+    lake: new THREE.Vector3(0, 1.2, -4.2),
+    cabin: new THREE.Vector3(0, 2.0, 1.8),
+    pines: new THREE.Vector3(0, 4.5, -12),
+  };
+
+  constructor(callbacks: SnowStationCallbacks) {
+    this.callbacks = callbacks;
+    this.scene = new THREE.Scene();
+
+    // Cold deep blue-slate snowy midnight mist
+    const fogColor = new THREE.Color(0x162232);
+    this.scene.background = fogColor;
+    this.fog = new THREE.FogExp2(fogColor.getHex(), 0.029);
+    this.scene.fog = this.fog;
+
+    this.textures = createProceduralTextures();
+
+    // 1. Crisp snowy moonlit fill lighting
+    const hemi = new THREE.HemisphereLight(0x7d9cc4, 0x263140, 0.72);
+    this.scene.add(hemi);
+
+    const moonLight = new THREE.DirectionalLight(0xa8c2e8, 0.42);
+    moonLight.position.set(-14, 24, -18);
+    this.scene.add(moonLight);
+
+    // 2. Overcast snow-cloud sky dome
+    const skyMat = new THREE.ShaderMaterial({
+      vertexShader: WINTER_SKY_VERTEX,
+      fragmentShader: WINTER_SKY_FRAGMENT,
+      side: THREE.BackSide,
+      depthWrite: false,
+      uniforms: {
+        uFogColor: { value: fogColor.clone() },
+      },
+    });
+    this.scene.add(new THREE.Mesh(new THREE.SphereGeometry(150, 18, 12), skyMat));
+
+    // 3. Endless snow-blanketed ground & frosted steel railroad tracks
+    this.buildSnowGroundAndTracks();
+
+    // 4. Snowbound timber station platform, waiting shelter, lamps, payphone, bell & ticket
+    const stationRefs = this.buildStationPlatform();
+    this.ticketMesh = stationRefs.ticketMesh;
+    this.stationGroup.add(this.footprintGroup);
+    this.scene.add(this.stationGroup);
+
+    // 5. Build 3-car vintage PS1 passenger train with hollow walkable center coach
+    const trainRefs = this.buildVintageTrain();
+    this.trainDoorMesh = trainRefs.doorMesh;
+    this.trainGroup.position.set(this.trainWorldX, 0, -4.2);
+    this.scene.add(this.trainGroup);
+
+    // 6. Infinite scrolling snowy pine wilderness + telegraph poles + crossing signals (for riding!)
+    this.buildRidingScenery();
+    this.ridingSceneryGroup.visible = false;
+    this.scene.add(this.ridingSceneryGroup);
+
+    // 7. Soft falling snowflakes (always gently snowing; [R] turns up heavy winter blizzard!)
+    const flakeCount = 720;
+    this.snowPositions = new Float32Array(flakeCount * 6);
+    for (let i = 0; i < flakeCount; i++) {
+      this.snowFlakes.push({
+        x: (Math.random() - 0.5) * 34,
+        y: Math.random() * 14,
+        z: (Math.random() - 0.5) * 30,
+        vy: 1.3 + Math.random() * 1.4,
+        phase: Math.random() * Math.PI * 2,
+      });
+    }
+    const snowGeo = new THREE.BufferGeometry();
+    snowGeo.setAttribute('position', new THREE.BufferAttribute(this.snowPositions, 3));
+    this.snowMaterial = new THREE.LineBasicMaterial({
+      color: 0xd8e5f5,
+      transparent: true,
+      opacity: 0.68,
+      depthWrite: false,
+    });
+    this.snowLines = new THREE.LineSegments(snowGeo, this.snowMaterial);
+    this.snowLines.frustumCulled = false;
+    this.scene.add(this.snowLines);
+
+    // 8. Build interactables (platform + train boarding + train interior)
+    this.ticketInteractable = {
+      id: 'snow-ticket',
+      label: '[E] Pick up frosted Train Ticket',
+      sublabel: 'Stillwater Line · 02:14 AM · One Way',
+      position: new THREE.Vector3(1.8, 1.45, 1.55),
+      radius: 2.3,
+      onInteract: () => {
+        if (this.hasTicket) return;
+        this.hasTicket = true;
+        this.ticketMesh.visible = false;
+        this.ticketInteractable.radius = 0; // Hide prompt once collected
+        this.updateBoardPrompt();
+        callbacks.onPickupTicket();
+      },
+    };
+
+    this.boardInteractable = {
+      id: 'snow-board-train',
+      label: '[E] Board midnight train (Need Ticket)',
+      sublabel: 'Vintage passenger coach',
+      position: new THREE.Vector3(0, 1.55, -2.35),
+      radius: 0, // Active only when train is stopped at platform and player is outside
+      onInteract: () => this.tryBoardTrain(),
+    };
+
+    this.coachDoorInteractable = {
+      id: 'snow-coach-door',
+      label: '[E] Pull stop cord — Return to Stillwater Station',
+      sublabel: 'Passenger coach exit',
+      position: new THREE.Vector3(0, 1.65, -2.9),
+      radius: 0, // Active only when player is aboard the train
+      onInteract: () => this.handleCoachDoorInteract(),
+    };
+
+    this.interactables.push(
+      this.ticketInteractable,
+      this.boardInteractable,
+      this.coachDoorInteractable,
+      {
+        id: 'snow-bench',
+        label: '[E] Sit on frosted station bench',
+        sublabel: 'Wait for the midnight train in the snowfall',
+        position: new THREE.Vector3(-1.85, 1.15, 1.45),
+        radius: 2.1,
+        onInteract: () => {
+          callbacks.onInteractBenchSit(new THREE.Vector3(-1.85, 0.72, 1.38), 0);
+        },
+      },
+      {
+        id: 'snow-bell',
+        label: '[E] Ring brass station bell',
+        sublabel: 'Signal the midnight train down the line',
+        position: new THREE.Vector3(3.6, 1.65, -1.45),
+        radius: 2.2,
+        onInteract: () => {
+          const summoned = this.trainState === 'away';
+          if (summoned) {
+            this.startTrainApproach();
+          }
+          callbacks.onRingStationBell(summoned);
+        },
+      },
+      {
+        id: 'snow-payphone',
+        label: '[E] Answer snowy payphone',
+        sublabel: 'Frost-rimmed booth at the edge of the platform',
+        position: new THREE.Vector3(-7.4, 1.65, 1.45),
+        radius: 2.2,
+        onInteract: callbacks.onAnswerPayphone,
+      },
+      {
+        id: 'train-seat-north',
+        label: '[E] Sit by north train window',
+        sublabel: 'Watch snow-laden pines rush past in the dark',
+        position: new THREE.Vector3(2.4, 1.25, -4.95),
+        radius: 2.0,
+        onInteract: () => {
+          if (!this.aboardTrain) return;
+          callbacks.onInteractTrainSeat(new THREE.Vector3(2.4, 0.92, -4.85), 0);
+        },
+      },
+      {
+        id: 'train-seat-south',
+        label: '[E] Sit by south train window',
+        sublabel: 'Plush burgundy velvet window booth',
+        position: new THREE.Vector3(-2.4, 1.25, -3.45),
+        radius: 2.0,
+        onInteract: () => {
+          if (!this.aboardTrain) return;
+          callbacks.onInteractTrainSeat(new THREE.Vector3(-2.4, 0.92, -3.55), Math.PI);
+        },
+      }
+    );
+  }
+
+  public isAboardTrain(): boolean {
+    return this.aboardTrain;
+  }
+
+  public hasTrainTicket(): boolean {
+    return this.hasTicket;
+  }
+
+  public getTrainStatusLabel(): string {
+    if (this.aboardTrain) {
+      if (this.trainState === 'riding_returning') return 'ARRIVING AT STATION';
+      if (this.trainState === 'stopped') return 'STOPPED AT PLATFORM';
+      return 'RIDING MIDNIGHT TRAIN';
+    }
+    if (this.trainState === 'approaching') return 'TRAIN APPROACHING';
+    if (this.trainState === 'stopped') return 'TRAIN AT PLATFORM';
+    return 'SNOWFALL';
+  }
+
+  public getSpawnPoint(): { position: THREE.Vector3; yaw: number; pitch: number } {
+    // Spawn on the snow-drifted approach facing the glowing timber platform, streetlamps & frosted tracks
+    return {
+      position: new THREE.Vector3(0.4, 0.06, 5.2),
+      yaw: 0.06,
+      pitch: 0.02,
+    };
+  }
+
+  public getWaterLevel(): number {
+    return -10;
+  }
+
+  public isPointOverWater(): boolean {
+    return false;
+  }
+
+  public spawnWaterRipple(): void {
+    // No water surface
+  }
+
+  public getSpatialAnchors(): SpatialAnchors {
+    return this.spatialAnchors;
+  }
+
+  public getInteractables(): InteractableTarget[] {
+    return this.interactables;
+  }
+
+  public setRainEnabled(enabled: boolean): void {
+    // In Scene 04, [R] intensifies gentle midnight snowfall into a heavy wind-swept blizzard!
+    this.blizzardTarget = enabled ? 1 : 0;
+  }
+
+  public applyWorldShift(_shift: WorldShiftState): void {
+    // Independent winter atmosphere
+  }
+
+  /**
+   * Stamps a crisp dark-indigo bootprint pair into the fresh snow behind the player.
+   */
+  public leaveSnowFootprint(pos: THREE.Vector3, yaw: number): void {
+    if (this.aboardTrain) return;
+    this.footprintLeftToggle = !this.footprintLeftToggle;
+    const sideOffset = this.footprintLeftToggle ? -0.15 : 0.15;
+    const fx = pos.x + Math.cos(yaw) * sideOffset;
+    const fz = pos.z - Math.sin(yaw) * sideOffset;
+    const fy = pos.y + 0.015;
+
+    let print = this.footprints[this.footprintCursor];
+    if (!print) {
+      const geo = new THREE.PlaneGeometry(0.14, 0.3);
+      geo.rotateX(-Math.PI / 2);
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0x3a4d66,
+        transparent: true,
+        opacity: 0.55,
+        depthWrite: false,
+      });
+      print = new THREE.Mesh(geo, mat);
+      this.footprints[this.footprintCursor] = print;
+      this.footprintGroup.add(print);
+    }
+    print.position.set(fx, fy, fz);
+    print.rotation.y = yaw;
+    this.footprintCursor = (this.footprintCursor + 1) % 64;
+  }
+
+  public getDriftWaypoints(): DriftWaypoint[] {
+    if (this.aboardTrain) {
+      // Cozy slow gliding window/aisle tour inside the warm moving midnight train!
+      return [
+        { position: new THREE.Vector3(-4.2, 2.0, -4.2), lookAt: new THREE.Vector3(2.8, 1.8, -5.8) },
+        { position: new THREE.Vector3(1.5, 1.95, -4.3), lookAt: new THREE.Vector3(4.5, 1.9, -12.0) },
+        { position: new THREE.Vector3(4.4, 2.0, -4.1), lookAt: new THREE.Vector3(-2.5, 1.75, -3.0) },
+        { position: new THREE.Vector3(-1.4, 1.95, -4.0), lookAt: new THREE.Vector3(-5.0, 1.8, 6.0) },
+      ];
+    }
+
+    return [
+      { position: new THREE.Vector3(-5.8, 2.2, 4.6), lookAt: new THREE.Vector3(1.0, 1.6, -3.5) },
+      { position: new THREE.Vector3(5.6, 2.3, 2.8), lookAt: new THREE.Vector3(-1.5, 1.5, -4.2) },
+      { position: new THREE.Vector3(7.4, 2.1, -1.2), lookAt: new THREE.Vector3(-4.0, 1.6, -4.2) },
+      { position: new THREE.Vector3(-6.8, 2.0, -1.4), lookAt: new THREE.Vector3(2.5, 1.7, 0.8) },
+      { position: new THREE.Vector3(0.2, 2.4, 7.2), lookAt: new THREE.Vector3(0.0, 1.8, -2.5) },
+    ];
+  }
+
+  public constrainPosition(desired: THREE.Vector3): WalkableResult {
+    if (this.aboardTrain) {
+      // Walk freely up and down the warm vintage passenger coach aisle & booths
+      const x = Math.max(-5.8, Math.min(5.8, desired.x));
+      const z = Math.max(-4.95, Math.min(-3.45, desired.z));
+      return {
+        position: new THREE.Vector3(x, 0.76, z),
+        surface: 'wood',
+        onDock: false,
+        nearWater: false,
+        insideCabin: true,
+        elevation: 0.76,
+      };
+    }
+
+    // Platform + snowy pine approach yard (keep safely back from live steel tracks at z = -4.2!)
+    const x = Math.max(-9.2, Math.min(9.2, desired.x));
+    const z = Math.max(-2.05, Math.min(8.6, desired.z));
+
+    let surface: SurfaceType = 'snow';
+    let elevation = 0.06;
+
+    if (z <= 2.45) {
+      // Snow-dusted timber station platform
+      surface = Math.abs(x) < 4.2 && z > 0.2 ? 'wood' : 'snow';
+      elevation = 0.62;
+    } else if (z < 3.45) {
+      // Gentle snow-banked wooden steps leading from snowy yard up onto platform
+      surface = 'snow';
+      const t = (z - 2.45) / 1.0;
+      elevation = THREE.MathUtils.lerp(0.62, 0.06, t);
+    }
+
+    return {
+      position: new THREE.Vector3(x, elevation, z),
+      surface,
+      onDock: false,
+      nearWater: false,
+      insideCabin: false,
+      elevation,
+    };
+  }
+
+  public update(dt: number, elapsed: number, playerPos: THREE.Vector3): void {
+    this.blizzardCurrent += (this.blizzardTarget - this.blizzardCurrent) * Math.min(1, dt * 1.2);
+
+    // 1. Flicker sodium-amber station streetlamps & warm train interior globes
+    for (let i = 0; i < this.stationLampLights.length; i++) {
+      const flick = 0.91 + Math.sin(elapsed * 3.8 + i * 2.2) * 0.05 + Math.cos(elapsed * 14.5 + i) * 0.025;
+      this.stationLampLights[i].intensity = 5.2 * flick;
+    }
+    for (let i = 0; i < this.trainLamps.length; i++) {
+      const f = 0.94 + Math.sin(elapsed * 2.4 + i) * 0.04;
+      this.trainLamps[i].intensity = 4.2 * f;
+    }
+
+    // Flash red/amber railroad crossing beacons along the endless snowy riding wilderness
+    const flashA = Math.sin(elapsed * 5.0) > 0;
+    for (let i = 0; i < this.crossingLights.length; i++) {
+      const lit = i % 2 === 0 ? flashA : !flashA;
+      this.crossingLights[i].color.setHex(lit ? 0xff4528 : 0x3b120c);
+    }
+
+    // Gentle glint hover on collectible frosted train ticket
+    if (this.ticketMesh.visible) {
+      this.ticketMesh.rotation.y = elapsed * 0.9;
+      this.ticketMesh.position.y = 1.38 + Math.sin(elapsed * 2.5) * 0.02;
+    }
+
+    // 2. Step the Live Midnight Train State Machine
+    this.updateTrainCycle(dt, elapsed);
+
+    // 3. Subtle rhythmic suspension sway on the train when moving
+    const speedRatio = Math.min(1, this.trainSpeed / 18.0);
+    if (speedRatio > 0.01) {
+      this.trainGroup.rotation.z = Math.sin(elapsed * 3.6) * 0.011 * speedRatio;
+      this.trainGroup.position.y = Math.sin(elapsed * 7.2) * 0.016 * speedRatio;
+    } else {
+      this.trainGroup.rotation.z *= 0.92;
+      this.trainGroup.position.y *= 0.92;
+    }
+    this.callbacks.onTrainMotionAudio(speedRatio, this.aboardTrain);
+
+    // Smooth sliding passenger coach door animation
+    const wantDoorOpen = this.trainState === 'stopped';
+    this.doorOpenRatio += ((wantDoorOpen ? 1 : 0) - this.doorOpenRatio) * Math.min(1, dt * 3.4);
+    this.trainDoorMesh.position.x = this.doorOpenRatio * 1.18;
+
+    // 4. Update falling snowflakes (switches to fast wind-swept snow streaks while train is moving!)
+    const posAttr = this.snowLines.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const windSpeedX = this.aboardTrain
+      ? -(2.2 + this.trainSpeed * 1.15)
+      : -(1.1 + this.blizzardCurrent * 4.5);
+    const fallMult = 1.0 + this.blizzardCurrent * 1.25;
+    this.snowMaterial.opacity = 0.56 + this.blizzardCurrent * 0.3;
+
+    for (let i = 0; i < this.snowFlakes.length; i++) {
+      const f = this.snowFlakes[i];
+      f.y -= f.vy * fallMult * dt;
+      f.x += (windSpeedX + Math.sin(elapsed * 1.6 + f.phase) * 0.55) * dt;
+
+      if (f.y < 0.05 || f.x < playerPos.x - 19 || f.x > playerPos.x + 19) {
+        f.y = 9.5 + Math.random() * 5.0;
+        f.x = playerPos.x + (Math.random() - 0.5) * 32;
+        if (this.aboardTrain && this.trainSpeed > 3) {
+          // Spawn snow slightly ahead of the moving train so it sweeps past both windows
+          f.x = playerPos.x + 14 + Math.random() * 8;
+        }
+        f.z = playerPos.z + (Math.random() - 0.5) * 26;
+      }
+
+      // Keep snowflakes cleanly outside the warm passenger train interior!
+      const insideCoach =
+        this.aboardTrain &&
+        Math.abs(f.x) < 7.2 &&
+        f.z > -5.85 &&
+        f.z < -2.55 &&
+        f.y < 3.6;
+
+      const idx = i * 6;
+      if (insideCoach) {
+        this.snowPositions[idx + 1] = -25;
+        this.snowPositions[idx + 4] = -25;
+      } else {
+        const streakX = this.aboardTrain ? -0.18 - speedRatio * 0.72 : -0.04 - this.blizzardCurrent * 0.14;
+        const streakY = this.aboardTrain ? -0.07 : -0.09 - this.blizzardCurrent * 0.08;
+        this.snowPositions[idx] = f.x;
+        this.snowPositions[idx + 1] = f.y;
+        this.snowPositions[idx + 2] = f.z;
+        this.snowPositions[idx + 3] = f.x + streakX;
+        this.snowPositions[idx + 4] = f.y + streakY;
+        this.snowPositions[idx + 5] = f.z;
+      }
+    }
+    posAttr.needsUpdate = true;
+  }
+
+  public dispose(): void {
+    this.textures.dispose();
+    this.snowMaterial.dispose();
+  }
+
+  // -------------------- Live Train Cycle & Boarding --------------------
+
+  private startTrainApproach(): void {
+    this.trainState = 'approaching';
+    this.trainWorldX = -96;
+    this.trainSpeed = 16;
+    this.stateTimer = 0;
+    this.hornPlayedForCycle = false;
+    this.brakePlayedForCycle = false;
+  }
+
+  private tryBoardTrain(): void {
+    if (this.aboardTrain || this.trainState !== 'stopped') return;
+    if (!this.hasTicket) {
+      this.callbacks.onNeedTicket();
+      return;
+    }
+
+    this.aboardTrain = true;
+    this.boardInteractable.radius = 0;
+    this.coachDoorInteractable.radius = 2.6;
+    this.coachDoorInteractable.label = '[E] Pull stop cord — Return to Stillwater Station';
+
+    // Keep train centered at x = 0 while riding; begin pulling away smoothly after a 2s beat!
+    this.trainGroup.position.x = 0;
+    this.ridingSceneryGroup.visible = true;
+    this.trainState = 'riding_departing';
+    this.stateTimer = 0;
+    this.trainSpeed = 0;
+
+    // Step player cleanly inside the warm glowing passenger coach
+    this.callbacks.onBoardTrain(new THREE.Vector3(0.0, 0.76, -4.2), 0);
+  }
+
+  private handleCoachDoorInteract(): void {
+    if (!this.aboardTrain) return;
+
+    if (this.trainState === 'stopped') {
+      // Train has stopped back at the snowy platform — step cleanly back outside!
+      this.aboardTrain = false;
+      this.ridingSceneryGroup.visible = false;
+      this.stationGroup.position.x = 0;
+      this.trainWorldX = 0;
+      this.trainGroup.position.x = 0;
+      this.coachDoorInteractable.radius = 0;
+      this.boardInteractable.radius = 2.7;
+      this.updateBoardPrompt();
+      this.stateTimer = 0; // Fresh dwell time so you can watch it pull away or re-board
+      this.callbacks.onExitTrain(new THREE.Vector3(0, 0.62, -1.65), 0);
+      return;
+    }
+
+    if (this.trainState === 'riding_departing' || this.trainState === 'riding_cruising') {
+      // Pull the stop cord: gently pull back into the sodium-lit snowy station!
+      this.trainState = 'riding_returning';
+      this.stateTimer = 0;
+      this.brakePlayedForCycle = false;
+      // Bring the snowy station gliding smoothly in from ahead (+92m -> 0)
+      this.stationGroup.position.x = 88;
+      this.callbacks.onRequestTrainStop();
+    }
+  }
+
+  private updateBoardPrompt(): void {
+    this.boardInteractable.label = this.hasTicket
+      ? '[E] Board midnight train (Use Ticket)'
+      : '[E] Midnight train door (Find Train Ticket on shelter ledge)';
+  }
+
+  private updateTrainCycle(dt: number, _elapsed: number): void {
+    this.stateTimer += dt;
+
+    switch (this.trainState) {
+      case 'away':
+        this.trainSpeed = 0;
+        this.trainGroup.position.x = -140;
+        this.boardInteractable.radius = 0;
+        if (this.stateTimer > 20) {
+          this.startTrainApproach();
+        }
+        break;
+
+      case 'approaching': {
+        if (!this.hornPlayedForCycle && this.trainWorldX > -85) {
+          this.hornPlayedForCycle = true;
+          this.callbacks.onTrainHorn(true);
+        }
+        const distRemaining = Math.max(0, 0 - this.trainWorldX);
+        this.trainSpeed = Math.max(1.4, Math.min(17.5, distRemaining * 0.34));
+        this.trainWorldX += this.trainSpeed * dt;
+
+        if (!this.brakePlayedForCycle && distRemaining < 18) {
+          this.brakePlayedForCycle = true;
+          this.callbacks.onTrainBrake();
+        }
+
+        if (this.trainWorldX >= -0.05) {
+          this.trainWorldX = 0;
+          this.trainSpeed = 0;
+          this.trainState = 'stopped';
+          this.stateTimer = 0;
+          this.boardInteractable.radius = 2.7;
+          this.updateBoardPrompt();
+          this.callbacks.onTrainNotice(
+            this.hasTicket
+              ? 'The midnight train has arrived. Step up to the open door ([E]) to board.'
+              : 'The midnight train has arrived. Find the frosted ticket in the shelter to board.'
+          );
+        }
+        this.trainGroup.position.x = this.trainWorldX;
+        break;
+      }
+
+      case 'stopped':
+        this.trainSpeed = 0;
+        this.trainGroup.position.x = 0;
+        if (this.aboardTrain) {
+          this.coachDoorInteractable.label = '[E] Step out onto Stillwater Station platform';
+          this.coachDoorInteractable.radius = 2.6;
+        } else {
+          this.boardInteractable.radius = 2.7;
+          if (this.stateTimer > 22) {
+            this.trainState = 'departing';
+            this.stateTimer = 0;
+            this.boardInteractable.radius = 0;
+            this.callbacks.onTrainHorn(false);
+          }
+        }
+        break;
+
+      case 'departing':
+        this.trainSpeed = Math.min(18.5, this.trainSpeed + dt * 3.8);
+        this.trainWorldX += this.trainSpeed * dt;
+        this.trainGroup.position.x = this.trainWorldX;
+        if (this.trainWorldX > 125) {
+          this.trainState = 'away';
+          this.stateTimer = 0;
+          this.trainSpeed = 0;
+        }
+        break;
+
+      case 'riding_departing':
+        // Pause 1.8s for door to close, sound horn, then pull smoothly out of Stillwater Station!
+        if (this.stateTimer < 1.8) {
+          this.trainSpeed = 0;
+        } else {
+          if (this.trainSpeed === 0) {
+            this.callbacks.onTrainHorn(false);
+          }
+          this.trainSpeed = Math.min(18.0, this.trainSpeed + dt * 3.4);
+          this.stationGroup.position.x -= this.trainSpeed * dt;
+          this.scrollWilderness(this.trainSpeed * dt);
+          if (this.stationGroup.position.x < -115) {
+            this.trainState = 'riding_cruising';
+            this.stateTimer = 0;
+          }
+        }
+        break;
+
+      case 'riding_cruising':
+        // Endless hypnotic midnight snow train ride!
+        this.trainSpeed = 18.0;
+        this.stationGroup.position.x = -140;
+        this.scrollWilderness(this.trainSpeed * dt);
+        break;
+
+      case 'riding_returning': {
+        // Decelerate gracefully as Stillwater Station's warm sodium lamps glide back alongside the windows!
+        const dist = Math.max(0, this.stationGroup.position.x);
+        this.trainSpeed = Math.max(1.5, Math.min(18.0, dist * 0.28));
+        this.stationGroup.position.x -= this.trainSpeed * dt;
+        this.scrollWilderness(this.trainSpeed * dt);
+
+        if (!this.brakePlayedForCycle && dist < 20) {
+          this.brakePlayedForCycle = true;
+          this.callbacks.onTrainBrake();
+        }
+
+        if (this.stationGroup.position.x <= 0.05) {
+          this.stationGroup.position.x = 0;
+          this.trainSpeed = 0;
+          this.trainState = 'stopped';
+          this.stateTimer = 0;
+          this.coachDoorInteractable.label = '[E] Step out onto Stillwater Station platform';
+          this.callbacks.onTrainNotice('Arrived back at Stillwater Station. Press [E] at the door to step out.');
+        }
+        break;
+      }
+    }
+  }
+
+  private scrollWilderness(deltaX: number): void {
+    const span = 180;
+    const half = span * 0.5;
+    for (const prop of this.ridingProps) {
+      prop.obj.position.x -= deltaX;
+      if (prop.obj.position.x < -half) {
+        prop.obj.position.x += span;
+      }
+    }
+  }
+
+  // -------------------- World & Train Builders --------------------
+
+  private buildSnowGroundAndTracks(): void {
+    const snowMat = applyPS1VertexSnap(
+      new THREE.MeshLambertMaterial({ color: 0x9aaec6 })
+    );
+    const ground = new THREE.Mesh(new THREE.PlaneGeometry(240, 140, 28, 20), snowMat);
+    ground.rotation.x = -Math.PI / 2;
+    ground.position.set(0, 0, -5);
+    this.scene.add(ground);
+
+    // Ballast gravel bed beneath rails
+    const ballastMat = applyPS1VertexSnap(
+      new THREE.MeshLambertMaterial({ color: 0x2d3440 })
+    );
+    const ballast = new THREE.Mesh(new THREE.BoxGeometry(240, 0.08, 3.0), ballastMat);
+    ballast.position.set(0, 0.03, -4.2);
+    this.scene.add(ballast);
+
+    // Two gleaming frosted steel rails stretching infinitely into the snowy fog
+    const railMat = applyPS1VertexSnap(
+      new THREE.MeshLambertMaterial({ color: 0x6f7d8d })
+    );
+    for (const rz of [-3.48, -4.92]) {
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(240, 0.11, 0.09), railMat);
+      rail.position.set(0, 0.12, rz);
+      this.scene.add(rail);
+    }
+
+    // Frosted wooden railroad ties
+    const tieMat = applyPS1VertexSnap(
+      new THREE.MeshLambertMaterial({ map: this.textures.pilingWood, color: 0x5c5552 })
+    );
+    const tieGeo = new THREE.BoxGeometry(0.24, 0.08, 2.25);
+    for (let tx = -80; tx <= 80; tx += 1.05) {
+      const tie = new THREE.Mesh(tieGeo, tieMat);
+      tie.position.set(tx, 0.07, -4.2);
+      this.scene.add(tie);
+    }
+  }
+
+  private buildStationPlatform(): { ticketMesh: THREE.Mesh } {
+    const timberMat = applyPS1VertexSnap(
+      new THREE.MeshLambertMaterial({ map: this.textures.dockWood, color: 0x8f857d })
+    );
+    const darkWoodMat = applyPS1VertexSnap(
+      new THREE.MeshLambertMaterial({ map: this.textures.pilingWood, color: 0x695f58 })
+    );
+    const snowCapMat = applyPS1VertexSnap(
+      new THREE.MeshLambertMaterial({ color: 0xb4c7de })
+    );
+    const metalMat = applyPS1VertexSnap(
+      new THREE.MeshLambertMaterial({ map: this.textures.rustMetal, color: 0x5c646c })
+    );
+    const lampGlowMat = new THREE.MeshBasicMaterial({ color: 0xffc66e });
+
+    // Raised wooden station platform deck
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(19.0, 0.62, 4.8), timberMat);
+    deck.position.set(0, 0.31, 0.2);
+    this.stationGroup.add(deck);
+
+    // Subtle snow drifts dusting the platform outer edges
+    const snowEdge = new THREE.Mesh(new THREE.BoxGeometry(19.1, 0.05, 0.9), snowCapMat);
+    snowEdge.position.set(0, 0.635, 2.15);
+    this.stationGroup.add(snowEdge);
+
+    // Wide wooden steps from snowy approach yard up onto platform
+    for (let s = 0; s < 3; s++) {
+      const step = new THREE.Mesh(new THREE.BoxGeometry(4.4, 0.18, 0.42), darkWoodMat);
+      step.position.set(0, 0.45 - s * 0.19, 2.75 + s * 0.34);
+      this.stationGroup.add(step);
+    }
+
+    // ---- Glowing Timber Waiting Shelter & Ticket Window ----
+    const shelterBack = new THREE.Mesh(new THREE.BoxGeometry(6.4, 2.8, 0.22), darkWoodMat);
+    shelterBack.position.set(0, 2.0, 2.38);
+    this.stationGroup.add(shelterBack);
+
+    for (const sx of [-3.1, 3.1]) {
+      const sideWall = new THREE.Mesh(new THREE.BoxGeometry(0.22, 2.8, 2.1), darkWoodMat);
+      sideWall.position.set(sx, 2.0, 1.4);
+      this.stationGroup.add(sideWall);
+    }
+
+    // Slanted snow-piled roof over the shelter
+    const shelterRoof = new THREE.Mesh(new THREE.BoxGeometry(7.2, 0.22, 3.1), darkWoodMat);
+    shelterRoof.position.set(0, 3.45, 1.3);
+    shelterRoof.rotation.x = 0.14;
+    this.stationGroup.add(shelterRoof);
+
+    const roofSnow = new THREE.Mesh(new THREE.BoxGeometry(7.25, 0.16, 3.0), snowCapMat);
+    roofSnow.position.set(0, 3.6, 1.3);
+    roofSnow.rotation.x = 0.14;
+    this.stationGroup.add(roofSnow);
+
+    // Warm station sign above eaves ("STILLWATER")
+    const signBoard = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.42, 0.1), darkWoodMat);
+    signBoard.position.set(0, 3.22, -0.18);
+    this.stationGroup.add(signBoard);
+
+    // Warm glowing shelter ceiling bulb
+    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.11, 6, 5), lampGlowMat);
+    bulb.position.set(0, 3.15, 1.15);
+    this.stationGroup.add(bulb);
+    const shelterLight = new THREE.PointLight(0xffa44a, 4.8, 13, 1.45);
+    shelterLight.position.set(0, 2.95, 1.1);
+    this.stationGroup.add(shelterLight);
+
+    // Frosted Wooden Waiting Bench (left side of shelter)
+    const benchSeat = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.1, 0.58), timberMat);
+    benchSeat.position.set(-1.75, 1.08, 1.5);
+    const benchBack = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.45, 0.08), timberMat);
+    benchBack.position.set(-1.75, 1.36, 1.76);
+    this.stationGroup.add(benchSeat, benchBack);
+
+    // Ticket Counter Ledge + Glinting Frosted Train Ticket (right side of shelter)
+    const ledge = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.1, 0.5), timberMat);
+    ledge.position.set(1.8, 1.28, 1.75);
+    this.stationGroup.add(ledge);
+
+    const ticketWindow = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.1, 0.85),
+      new THREE.MeshBasicMaterial({ color: 0xffcf82 })
+    );
+    ticketWindow.position.set(1.8, 1.95, 2.25);
+    ticketWindow.rotation.y = Math.PI;
+    this.stationGroup.add(ticketWindow);
+
+    const ticketMat = new THREE.MeshBasicMaterial({ color: 0xffe4a8 });
+    const ticketMesh = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.015, 0.12), ticketMat);
+    ticketMesh.position.set(1.8, 1.38, 1.65);
+    this.stationGroup.add(ticketMesh);
+
+    // ---- Two Flickering Sodium-Amber Platform Streetlamps ----
+    for (const lx of [-6.2, 6.2]) {
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.1, 3.8, 6), metalMat);
+      pole.position.set(lx, 2.5, -1.65);
+      const arm = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 0.72), metalMat);
+      arm.position.set(lx, 4.35, -1.35);
+      const housing = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.18, 0.36), lampGlowMat);
+      housing.position.set(lx, 4.24, -1.05);
+      const light = new THREE.PointLight(0xffa042, 5.2, 18, 1.45);
+      light.position.set(lx, 4.05, -1.05);
+      this.stationLampLights.push(light);
+      this.stationGroup.add(pole, arm, housing, light);
+    }
+
+    // ---- Brass Station Signal Bell Post ----
+    const bellPost = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.6, 0.14), darkWoodMat);
+    bellPost.position.set(3.6, 1.42, -1.45);
+    const bellCone = new THREE.Mesh(
+      new THREE.ConeGeometry(0.15, 0.24, 7),
+      applyPS1VertexSnap(new THREE.MeshLambertMaterial({ color: 0xd4aa5a }))
+    );
+    bellCone.position.set(3.6, 2.02, -1.25);
+    this.stationGroup.add(bellPost, bellCone);
+
+    // ---- Snowy Vintage Payphone Booth ----
+    const boothGroup = new THREE.Group();
+    boothGroup.position.set(-7.4, 0.62, 1.45);
+    const boothBox = new THREE.Mesh(new THREE.BoxGeometry(1.05, 2.25, 1.05), metalMat);
+    boothBox.position.y = 1.12;
+    const boothGlow = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.74, 1.35),
+      new THREE.MeshBasicMaterial({ color: 0x9ec4d8, transparent: true, opacity: 0.45 })
+    );
+    boothGlow.position.set(0, 1.3, -0.54);
+    boothGlow.rotation.y = Math.PI;
+    const boothSnow = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.12, 1.12), snowCapMat);
+    boothSnow.position.y = 2.3;
+    const boothLight = new THREE.PointLight(0x88b8d6, 1.6, 5.5, 1.8);
+    boothLight.position.set(0, 1.8, -0.4);
+    boothGroup.add(boothBox, boothGlow, boothSnow, boothLight);
+    this.stationGroup.add(boothGroup);
+
+    // ---- Snow-Laden Pines framing the station clearing ----
+    const stationPineCoords: [number, number, number][] = [
+      [-13, 6, 1.2], [-9, 10.5, 1.35], [-4, 11.8, 1.15], [4.5, 11.2, 1.3],
+      [10, 9.5, 1.25], [14, 5.2, 1.35], [-14, -10, 1.4], [-6, -11.5, 1.3],
+      [3, -12.0, 1.25], [11, -10.5, 1.4], [-18, -1.5, 1.2], [18, -1.0, 1.25],
+    ];
+    for (const [px, pz, sc] of stationPineCoords) {
+      const tree = this.createSnowyPine(sc);
+      tree.position.set(px, 0, pz);
+      this.stationGroup.add(tree);
+    }
+
+    return { ticketMesh };
+  }
+
+  private buildVintageTrain(): { doorMesh: THREE.Mesh } {
+    const hullMat = applyPS1VertexSnap(
+      new THREE.MeshLambertMaterial({ color: 0x263532 }) // Deep vintage midnight-pine steel coach
+    );
+    const trimMat = applyPS1VertexSnap(
+      new THREE.MeshLambertMaterial({ color: 0x9e7d45 }) // Warm brass stripe
+    );
+    const woodInteriorMat = applyPS1VertexSnap(
+      new THREE.MeshLambertMaterial({ map: this.textures.cabinLogs, color: 0x9b795c })
+    );
+    const floorMat = applyPS1VertexSnap(
+      new THREE.MeshLambertMaterial({ map: this.textures.dockWood, color: 0x6f3430 })
+    );
+    const velvetMat = applyPS1VertexSnap(
+      new THREE.MeshLambertMaterial({ color: 0x6e2026 })
+    );
+    const roofSnowMat = applyPS1VertexSnap(
+      new THREE.MeshLambertMaterial({ color: 0xb8cae0 })
+    );
+    const darkMetalMat = applyPS1VertexSnap(
+      new THREE.MeshLambertMaterial({ color: 0x1a1e24 })
+    );
+    const warmGlassMat = new THREE.MeshBasicMaterial({
+      color: 0xffd596,
+      transparent: true,
+      opacity: 0.16,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const bulbMat = new THREE.MeshBasicMaterial({ color: 0xffe09c });
+
+    // ======== 1. Center Walkable Vintage Passenger Coach (x: -6.8..+6.8, z: -1.45..+1.45 local) ========
+    const coach = new THREE.Group();
+
+    // Undercarriage & floor (top flush at y = 0.76)
+    const underframe = new THREE.Mesh(new THREE.BoxGeometry(13.8, 0.55, 2.9), darkMetalMat);
+    underframe.position.set(0, 0.44, 0);
+    coach.add(underframe);
+
+    const floor = new THREE.Mesh(new THREE.BoxGeometry(13.5, 0.1, 2.75), floorMat);
+    floor.position.set(0, 0.72, 0);
+    coach.add(floor);
+
+    // Cream-wood ceiling + snow-dusted curved roof
+    const ceiling = new THREE.Mesh(new THREE.BoxGeometry(13.6, 0.14, 2.95), woodInteriorMat);
+    ceiling.position.set(0, 3.12, 0);
+    const roof = new THREE.Mesh(new THREE.BoxGeometry(13.8, 0.26, 2.85), roofSnowMat);
+    roof.position.set(0, 3.3, 0);
+    coach.add(ceiling, roof);
+
+    // Front & Back end bulkheads of the center coach
+    for (const ex of [-6.75, 6.75]) {
+      const bulkhead = new THREE.Mesh(new THREE.BoxGeometry(0.18, 2.4, 2.9), woodInteriorMat);
+      bulkhead.position.set(ex, 1.92, 0);
+      coach.add(bulkhead);
+    }
+
+    // Build BOTH North (-1.42) and South (+1.42) side walls with REAL see-through panoramic windows!
+    const buildWindowWall = (zSide: number, hasCenterDoor: boolean) => {
+      // Lower skirt below windows (skip center doorway on south platform side!)
+      if (hasCenterDoor) {
+        for (const sx of [-3.95, 3.95]) {
+          const lower = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.85, 0.14), hullMat);
+          lower.position.set(sx, 1.15, zSide);
+          coach.add(lower);
+        }
+      } else {
+        const lower = new THREE.Mesh(new THREE.BoxGeometry(13.6, 0.85, 0.14), hullMat);
+        lower.position.set(0, 1.15, zSide);
+        coach.add(lower);
+      }
+
+      // Upper header above windows
+      const upper = new THREE.Mesh(new THREE.BoxGeometry(13.6, 0.45, 0.14), hullMat);
+      upper.position.set(0, 2.9, zSide);
+      coach.add(upper);
+
+      // Vertical mullions framing panoramic windows
+      const pillars = hasCenterDoor
+        ? [-6.65, -4.3, -1.9, -1.05, 1.05, 1.9, 4.3, 6.65]
+        : [-6.65, -4.3, -1.9, 0.0, 1.9, 4.3, 6.65];
+      for (const px of pillars) {
+        const post = new THREE.Mesh(new THREE.BoxGeometry(0.28, 1.35, 0.16), hullMat);
+        post.position.set(px, 2.08, zSide);
+        coach.add(post);
+      }
+
+      // Continuous subtle frosted warm glass sheet across windows
+      const glassLeft = new THREE.Mesh(new THREE.PlaneGeometry(5.4, 1.15), warmGlassMat);
+      glassLeft.position.set(-3.9, 2.08, zSide);
+      const glassRight = new THREE.Mesh(new THREE.PlaneGeometry(5.4, 1.15), warmGlassMat);
+      glassRight.position.set(3.9, 2.08, zSide);
+      coach.add(glassLeft, glassRight);
+    };
+
+    buildWindowWall(-1.42, false); // North wall (deep snowy forest view)
+    buildWindowWall(1.42, true);   // South wall (platform & sliding door!)
+
+    // Sliding Center Passenger Door on platform side (z = +1.42)
+    const doorMesh = new THREE.Mesh(new THREE.BoxGeometry(1.85, 2.08, 0.12), trimMat);
+    doorMesh.position.set(0, 1.78, 1.46);
+    coach.add(doorMesh);
+
+    // ---- Plush Burgundy Velvet Window Booths & Swaying Warm Brass Globes ----
+    const boothXs = [-5.3, -3.1, 3.1, 5.3];
+    for (const bx of boothXs) {
+      for (const zSide of [-0.95, 0.95]) {
+        const bench = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.42, 0.72), velvetMat);
+        bench.position.set(bx, 0.94, zSide);
+        const back = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.85, 0.72), velvetMat);
+        back.position.set(bx + (bx > 0 ? 0.38 : -0.38), 1.32, zSide);
+        coach.add(bench, back);
+      }
+    }
+
+    // Small wooden window tables between facing booths
+    for (const tx of [-4.2, 4.2]) {
+      for (const zSide of [-1.05, 1.05]) {
+        const table = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.06, 0.52), woodInteriorMat);
+        table.position.set(tx, 1.35, zSide);
+        const lamp = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.08, 0.16, 6), bulbMat);
+        lamp.position.set(tx, 1.46, zSide);
+        coach.add(table, lamp);
+      }
+    }
+
+    // 3 Warm overhead brass globe lights illuminating the cozy interior
+    for (const lx of [-4.0, 0, 4.0]) {
+      const globe = new THREE.Mesh(new THREE.SphereGeometry(0.14, 7, 6), bulbMat);
+      globe.position.set(lx, 2.95, 0);
+      coach.add(globe);
+      const pt = new THREE.PointLight(0xffa952, 4.2, 11, 1.5);
+      pt.position.set(lx, 2.65, 0);
+      this.trainLamps.push(pt);
+      coach.add(pt);
+    }
+
+    this.trainGroup.add(coach);
+
+    // ======== 2. Front Vintage Locomotive (x = +12.6) with Warm Headlight Beam ========
+    const loco = new THREE.Group();
+    loco.position.set(12.6, 0, 0);
+    const locoBody = new THREE.Mesh(new THREE.BoxGeometry(9.2, 2.75, 2.95), hullMat);
+    locoBody.position.y = 1.85;
+    const locoNose = new THREE.Mesh(new THREE.BoxGeometry(2.4, 2.1, 2.75), darkMetalMat);
+    locoNose.position.set(5.2, 1.55, 0);
+    const locoRoof = new THREE.Mesh(new THREE.BoxGeometry(9.4, 0.24, 2.85), roofSnowMat);
+    locoRoof.position.y = 3.32;
+    const headlight = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.18, 8), bulbMat);
+    headlight.rotation.z = Math.PI / 2;
+    headlight.position.set(6.45, 2.1, 0);
+    const headCone = new THREE.Mesh(
+      new THREE.ConeGeometry(2.6, 13.5, 10, 1, true),
+      new THREE.MeshBasicMaterial({
+        color: 0xffd58a,
+        transparent: true,
+        opacity: 0.12,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+    );
+    headCone.rotation.z = Math.PI / 2;
+    headCone.position.set(13.2, 1.8, 0);
+    const headLightPt = new THREE.PointLight(0xffcc78, 6.5, 24, 1.4);
+    headLightPt.position.set(7.5, 2.1, 0);
+    loco.add(locoBody, locoNose, locoRoof, headlight, headCone, headLightPt);
+    this.trainGroup.add(loco);
+
+    // ======== 3. Rear Glowing Passenger Coach (x = -13.8) ========
+    const rearCar = new THREE.Group();
+    rearCar.position.set(-13.8, 0, 0);
+    const rearBody = new THREE.Mesh(new THREE.BoxGeometry(12.2, 2.65, 2.9), hullMat);
+    rearBody.position.y = 1.82;
+    const rearRoof = new THREE.Mesh(new THREE.BoxGeometry(12.4, 0.24, 2.8), roofSnowMat);
+    rearRoof.position.y = 3.25;
+    for (const wx of [-3.6, -1.2, 1.2, 3.6]) {
+      for (const wz of [-1.48, 1.48]) {
+        const win = new THREE.Mesh(new THREE.PlaneGeometry(1.6, 0.95), bulbMat);
+        win.position.set(wx, 2.08, wz);
+        if (wz < 0) win.rotation.y = Math.PI;
+        rearCar.add(win);
+      }
+    }
+    rearCar.add(rearBody, rearRoof);
+    this.trainGroup.add(rearCar);
+
+    return { doorMesh };
+  }
+
+  private buildRidingScenery(): void {
+    const poleMat = applyPS1VertexSnap(
+      new THREE.MeshLambertMaterial({ map: this.textures.pilingWood, color: 0x4b423c })
+    );
+    const redMatA = new THREE.MeshBasicMaterial({ color: 0xff4528 });
+    const redMatB = new THREE.MeshBasicMaterial({ color: 0x3b120c });
+    this.crossingLights.push(redMatA, redMatB);
+
+    // 48 snow-laden Douglas firs rushing smoothly past BOTH North and South train windows
+    for (let i = 0; i < 48; i++) {
+      const side: 'north' | 'south' = i % 2 === 0 ? 'north' : 'south';
+      const x = -90 + (i / 48) * 180;
+      const z = side === 'north' ? -10.5 - ((i * 7) % 14) : 2.8 + ((i * 11) % 14);
+      const scale = 0.95 + ((i * 5) % 6) * 0.18;
+      const tree = this.createSnowyPine(scale);
+      tree.position.set(x, 0, z);
+      this.ridingSceneryGroup.add(tree);
+      this.ridingProps.push({ obj: tree, baseX: x, side });
+    }
+
+    // Frosted wooden telegraph poles rhythmic alongside the north track edge
+    for (let i = 0; i < 12; i++) {
+      const x = -90 + i * 15;
+      const poleGroup = new THREE.Group();
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.11, 5.4, 5), poleMat);
+      post.position.y = 2.7;
+      const cross = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 1.3), poleMat);
+      cross.position.y = 4.9;
+      poleGroup.add(post, cross);
+      poleGroup.position.set(x, 0, -8.2);
+      this.ridingSceneryGroup.add(poleGroup);
+      this.ridingProps.push({ obj: poleGroup, baseX: x, side: 'north' });
+    }
+
+    // Two haunting glowing red railroad crossing beacons passing by in the blizzard
+    for (const cx of [-35, 55]) {
+      const crossing = new THREE.Group();
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.08, 3.4, 5), poleMat);
+      post.position.y = 1.7;
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.14, 0.1), poleMat);
+      bar.position.y = 2.6;
+      const lampL = new THREE.Mesh(new THREE.SphereGeometry(0.12, 6, 5), redMatA);
+      lampL.position.set(-0.32, 2.6, 0.08);
+      const lampR = new THREE.Mesh(new THREE.SphereGeometry(0.12, 6, 5), redMatB);
+      lampR.position.set(0.32, 2.6, 0.08);
+      crossing.add(post, bar, lampL, lampR);
+      crossing.position.set(cx, 0, -7.8);
+      this.ridingSceneryGroup.add(crossing);
+      this.ridingProps.push({ obj: crossing, baseX: cx, side: 'north' });
+    }
+  }
+
+  private createSnowyPine(scale: number): THREE.Group {
+    const barkMat = applyPS1VertexSnap(
+      new THREE.MeshLambertMaterial({ map: this.textures.pineBark, color: 0x695a50 })
+    );
+    const pineMat = applyPS1VertexSnap(
+      new THREE.MeshLambertMaterial({ map: this.textures.pineNeedles, color: 0x3b5856 })
+    );
+    const snowMat = applyPS1VertexSnap(
+      new THREE.MeshLambertMaterial({ color: 0xc2d4ea })
+    );
+
+    const tree = new THREE.Group();
+    const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.3, 2.8, 5), barkMat);
+    trunk.position.y = 1.4;
+    tree.add(trunk);
+
+    const tiers: [number, number, number][] = [
+      [2.1, 3.2, 3.2],
+      [1.6, 2.9, 4.9],
+      [1.05, 2.4, 6.4],
+    ];
+    for (const [r, h, y] of tiers) {
+      const foliage = new THREE.Mesh(new THREE.ConeGeometry(r, h, 6), pineMat);
+      foliage.position.y = y;
+      // Frosted snow-draped cap resting on top of each pine bough tier
+      const snowCap = new THREE.Mesh(new THREE.ConeGeometry(r * 0.78, h * 0.45, 6), snowMat);
+      snowCap.position.y = y + h * 0.28;
+      tree.add(foliage, snowCap);
+    }
+
+    tree.scale.setScalar(scale);
+    return tree;
+  }
+}

@@ -422,13 +422,24 @@ class StillwaterApp {
       };
       actionBtn.addEventListener('pointerdown', (e) => {
         e.preventDefault();
-        actionBtn.setPointerCapture?.(e.pointerId);
+        // Register the hold before anything that can throw: setPointerCapture raises
+        // InvalidStateError for some touch pointers, which used to abort this handler
+        // so HOLD never reached the cast / rake / skip systems.
         touch.setPrimaryHeld(true);
         actionBtn.classList.add('held');
+        try {
+          actionBtn.setPointerCapture(e.pointerId);
+        } catch {
+          // Capture is only a nicety (keeps the hold if the finger slides off).
+        }
       });
       actionBtn.addEventListener('pointerup', release);
       actionBtn.addEventListener('pointercancel', release);
+      actionBtn.addEventListener('lostpointercapture', release);
     }
+    // Long-presses must not open the browser's context menu / callout (that cancels the hold).
+    document.getElementById('touch-controls')?.addEventListener('contextmenu', (e) => e.preventDefault());
+    window.addEventListener('blur', () => touch.setPrimaryHeld(false));
   }
 
   private async enterWorld(): Promise<void> {
@@ -793,6 +804,19 @@ class StillwaterApp {
     }
   }
 
+  /** On touch devices, swap keyboard/mouse hints for the on-screen button names. */
+  private localizePrompt(text: string): string {
+    if (!this.touchInput) return text;
+    return text
+      // Smoothing needs a second held button that touch doesn't have; TOOL would stow the rake.
+      .replace(/\s+·\s+Hold \[Right-Click \/ Q\] Smooth flat/g, '')
+      .replace(/\[(?:Click|Left-Click)(?: \(Hold\))?(?: \/ E)?\]/g, '[HOLD]')
+      .replace(/\[(?:Right-Click(?: \/ Q)?|Q)\]/g, '[TOOL]')
+      .replace(/\[F\]/g, '[TOOL]')
+      .replace(/\[E\]/g, '[USE]')
+      .replace(/\[TAB\]/g, '[DECK]');
+  }
+
   private showNotice(text: string): void {
     this.noticeText = text;
     this.noticeTimer = 3.8;
@@ -951,12 +975,14 @@ class StillwaterApp {
               const f = fishHud.activeCatch.fish;
               this.inspectNameEl.textContent = `${f.name} · ${f.weightLabel}`;
               this.inspectSubEl.textContent = f.subtitle;
-              this.inspectActionsEl.textContent = '[Click / E] Place in bucket   ·   [Right-Click / Q] Release into dark water';
+              this.inspectActionsEl.textContent = this.touchInput
+                ? '[HOLD / USE] Place in bucket'
+                : '[Click / E] Place in bucket   ·   [Right-Click / Q] Release into dark water';
             } else {
               const r = fishHud.activeCatch.relic;
               this.inspectNameEl.textContent = r.name;
               this.inspectSubEl.textContent = `${r.description} (${r.shiftNote})`;
-              this.inspectActionsEl.textContent = '[Click / E] Keep memory in Pocket Tape Deck';
+              this.inspectActionsEl.textContent = this.localizePrompt('[Click / E] Keep memory in Pocket Tape Deck');
             }
           } else {
             this.inspectBarEl.classList.add('hidden');
@@ -972,13 +998,13 @@ class StillwaterApp {
                   : fishHud.statusPrompt || mouseFreeHint;
 
             if (promptText && !this.memory.getAtmosphere().driftMode) {
-              this.promptBarEl.textContent = promptText;
+              this.promptBarEl.textContent = this.localizePrompt(promptText);
               this.promptBarEl.classList.remove('hidden');
             } else if (
               promptText &&
               (fishHud.phase === 'biting' || fishHud.phase === 'reeling' || fishHud.phase === 'casting')
             ) {
-              this.promptBarEl.textContent = promptText;
+              this.promptBarEl.textContent = this.localizePrompt(promptText);
               this.promptBarEl.classList.remove('hidden');
             } else {
               this.promptBarEl.classList.add('hidden');
@@ -1001,7 +1027,7 @@ class StillwaterApp {
                 : rakeHud.statusPrompt || mouseFreeHint;
 
           if (promptText && !this.memory.getAtmosphere().driftMode) {
-            this.promptBarEl.textContent = promptText;
+            this.promptBarEl.textContent = this.localizePrompt(promptText);
             this.promptBarEl.classList.remove('hidden');
           } else {
             this.promptBarEl.classList.add('hidden');
@@ -1023,10 +1049,10 @@ class StillwaterApp {
                 : stoneHud.statusPrompt || mouseFreeHint;
 
           if (promptText && !this.memory.getAtmosphere().driftMode) {
-            this.promptBarEl.textContent = promptText;
+            this.promptBarEl.textContent = this.localizePrompt(promptText);
             this.promptBarEl.classList.remove('hidden');
           } else if (promptText && stoneHud.charging) {
-            this.promptBarEl.textContent = promptText;
+            this.promptBarEl.textContent = this.localizePrompt(promptText);
             this.promptBarEl.classList.remove('hidden');
           } else {
             this.promptBarEl.classList.add('hidden');
@@ -1050,7 +1076,7 @@ class StillwaterApp {
                 : trainHint;
 
           if (promptText && !this.memory.getAtmosphere().driftMode) {
-            this.promptBarEl.textContent = promptText;
+            this.promptBarEl.textContent = this.localizePrompt(promptText);
             this.promptBarEl.classList.remove('hidden');
           } else {
             this.promptBarEl.classList.add('hidden');

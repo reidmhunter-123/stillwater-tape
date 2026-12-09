@@ -10,6 +10,7 @@ import { FishingSystem } from './fishing/FishingSystem';
 import { StoneSkippingSystem } from './beach/StoneSkippingSystem';
 import { DesktopInputProvider } from './input/DesktopInputProvider';
 import { InputManager } from './input/InputManager';
+import { TouchInputProvider } from './input/TouchInputProvider';
 import { PS1Pipeline } from './rendering/PS1Pipeline';
 import { DarkLakeScene } from './scenes/DarkLakeScene';
 import { SnowStationScene } from './scenes/SnowStationScene';
@@ -47,6 +48,7 @@ class StillwaterApp {
   private readonly audio: AdaptiveAudioEngine;
   private readonly spotify: SpotifyPlayerService;
   private readonly inputManager: InputManager;
+  private readonly touchInput: TouchInputProvider | null;
   private readonly lakeScene: DarkLakeScene;
   private readonly zenScene: ZenGardenScene;
   private readonly beachScene: SunsetBeachScene;
@@ -94,6 +96,13 @@ class StillwaterApp {
     // Swappable InputManager: Desktop now, TouchInputProvider ready to add for mobile
     this.inputManager = new InputManager();
     this.inputManager.addProvider(new DesktopInputProvider());
+    // Phones/tablets (touch is the only pointer): add the touch provider + on-screen buttons.
+    // Hybrid touch laptops keep pure desktop input so pointer-lock behaviour is unchanged.
+    this.touchInput = isTouchOnlyDevice() ? new TouchInputProvider() : null;
+    if (this.touchInput) {
+      this.inputManager.addProvider(this.touchInput);
+      document.body.classList.add('touch-mode');
+    }
     this.inputManager.attach(this.canvas);
     this.inputManager.setSuspended(true);
 
@@ -352,6 +361,12 @@ class StillwaterApp {
     window.addEventListener('beforeunload', () => {
       this.audio.dispose();
     });
+    // pagehide tears the audio graph down; if the browser restores this page from the
+    // back/forward cache the world would come back silent, so reload it cleanly instead.
+    window.addEventListener('pageshow', (e) => {
+      if (e.persisted) window.location.reload();
+    });
+    this.bindTouchControls();
     document.addEventListener('fullscreenchange', () => {
       this.hintFsEl?.classList.toggle('lit', Boolean(document.fullscreenElement));
       this.handleResize();
@@ -385,6 +400,37 @@ class StillwaterApp {
     });
   }
 
+  private bindTouchControls(): void {
+    const touch = this.touchInput;
+    if (!touch) return;
+    const bindTap = (id: string, action: () => void) => {
+      document.getElementById(id)?.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        action();
+      });
+    };
+    bindTap('touch-use', () => touch.triggerInteract());
+    bindTap('touch-tool', () => touch.triggerToggleRod());
+    bindTap('touch-deck', () => touch.triggerToggleDeck());
+
+    const actionBtn = document.getElementById('touch-action');
+    if (actionBtn) {
+      const release = (e: Event) => {
+        e.preventDefault();
+        touch.setPrimaryHeld(false);
+        actionBtn.classList.remove('held');
+      };
+      actionBtn.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        actionBtn.setPointerCapture?.(e.pointerId);
+        touch.setPrimaryHeld(true);
+        actionBtn.classList.add('held');
+      });
+      actionBtn.addEventListener('pointerup', release);
+      actionBtn.addEventListener('pointercancel', release);
+    }
+  }
+
   private async enterWorld(): Promise<void> {
     await this.audio.start(this.getActiveScene().getSpatialAnchors());
     this.syncAtmosphereAndWorld();
@@ -395,6 +441,7 @@ class StillwaterApp {
     this.reticleEl.classList.remove('hidden');
     this.vhsHudEl.classList.remove('hidden');
     this.cornerHintsEl.classList.remove('hidden');
+    if (this.touchInput) document.getElementById('touch-controls')?.classList.remove('hidden');
 
     this.tapeDeck.setOpen(false);
     this.inputManager.setSuspended(false);
@@ -726,10 +773,24 @@ class StillwaterApp {
       'Notebook entry (Oct 19): "Left the lamp on by the window so you can find the dock from the water. Put whatever surfaces on the desk."',
       'Faded Postcard (Tape 02): "Behind the cedar gate — a moonlit courtyard of raked white gravel where the fog never lifts."',
       'Torn Polaroid Margin (Tape 03): "If you drive west until the highway ends, the sunset never quite finishes. Just waves and endless sand."',
+      'Train Timetable Stub (Tape 04): "Stillwater Line, 02:14 AM. The last train still stops at the snowbound platform. Take the ticket from the shelter."',
     ];
     const line = notes[this.noteIndex % notes.length];
     this.noteIndex++;
     this.tapeDeck.showWhisper('DESK NOTEBOOK & POSTCARDS', line, 7600);
+  }
+
+  private rainNotice(on: boolean): string {
+    switch (this.activeSceneId) {
+      case 'zen-garden':
+        return on ? 'Soft rain patters on the cedar roof and gravel.' : 'The rain clears into quiet courtyard mist.';
+      case 'sunset-beach':
+        return on ? 'A warm drizzle drifts in over the surf.' : 'The drizzle passes. The sunset glows on.';
+      case 'snow-station':
+        return on ? 'The snowfall thickens into a hushed blizzard.' : 'The blizzard eases back to gentle flurries.';
+      default:
+        return on ? 'Soft rain begins to fall across the lake.' : 'The rain clears into quiet mist.';
+    }
   }
 
   private showNotice(text: string): void {
@@ -766,12 +827,14 @@ class StillwaterApp {
       this.vhsClockEl.textContent = `02${flick}14${flick}00 AM`;
       return;
     }
-    const baseSeconds = 2 * 3600 + 14 * 60 + Math.floor(this.elapsed);
-    const h = Math.floor(baseSeconds / 3600) % 24;
+    const baseSeconds = (2 * 3600 + 14 * 60 + Math.floor(this.elapsed)) % 86400;
+    const h24 = Math.floor(baseSeconds / 3600);
+    const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
     const m = Math.floor((baseSeconds % 3600) / 60);
     const s = baseSeconds % 60;
     const pad = (n: number) => String(n).padStart(2, '0');
-    this.vhsClockEl.textContent = `${pad(h)}:${pad(m)}:${pad(s)} AM`;
+    // Long side-monitor sessions roll past noon/midnight, so derive AM/PM instead of hardcoding it.
+    this.vhsClockEl.textContent = `${pad(h12)}:${pad(m)}:${pad(s)} ${h24 < 12 ? 'AM' : 'PM'}`;
   }
 
   private handleResize = (): void => {
@@ -803,7 +866,7 @@ class StillwaterApp {
       if (input.toggleRainPressed) {
         const next = !this.memory.getAtmosphere().rainEnabled;
         this.memory.setRainEnabled(next);
-        this.showNotice(next ? 'Soft rain begins to fall across the lake.' : 'The rain clears into quiet mist.');
+        this.showNotice(this.rainNotice(next));
       }
       if (input.toggleDriftPressed) {
         const next = !this.memory.getAtmosphere().driftMode;
@@ -1006,4 +1069,27 @@ class StillwaterApp {
   };
 }
 
-new StillwaterApp();
+function isTouchOnlyDevice(): boolean {
+  return (
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(pointer: coarse)').matches &&
+    !window.matchMedia('(any-pointer: fine)').matches
+  );
+}
+
+function showStartupError(): void {
+  const desc = document.getElementById('title-desc');
+  const btn = document.getElementById('enter-btn');
+  if (desc) {
+    desc.textContent =
+      'This tape needs WebGL to play. Try a recent desktop Chrome, Firefox, Edge or Safari with hardware acceleration turned on.';
+  }
+  btn?.classList.add('hidden');
+}
+
+try {
+  new StillwaterApp();
+} catch (err) {
+  console.error('[Stillwater Tape] failed to start', err);
+  showStartupError();
+}

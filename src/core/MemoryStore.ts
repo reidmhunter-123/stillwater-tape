@@ -10,6 +10,18 @@ import type {
 
 const STORAGE_KEY = 'stillwater_tape_memory_v1';
 
+const SCENE_IDS: readonly SceneId[] = ['dark-lake', 'zen-garden', 'sunset-beach', 'snow-station'];
+const RESOLUTION_PRESETS: readonly ResolutionPreset[] = ['ultra', 'classic', 'dream'];
+const TAPE_PRESETS: readonly TapePresetId[] = ['noir', 'lofiRhodes', 'liminalDrone', 'dinerJazz'];
+
+function pickValid<T>(value: unknown, allowed: readonly T[], fallback: T): T {
+  return allowed.includes(value as T) ? (value as T) : fallback;
+}
+
+function clamp01(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : fallback;
+}
+
 interface PersistedData {
   discoveredRelics: RelicId[];
   fishCaught: number;
@@ -226,12 +238,22 @@ export class MemoryStore {
         this.totalCasts = parsed.totalCasts;
       }
       if (parsed.atmosphere) {
+        const a = parsed.atmosphere;
+        const d = DEFAULT_ATMOSPHERE;
+        const m = a.mixer ?? d.mixer;
+        // Merge, then re-validate every enum/number so a stale or hand-edited save
+        // (e.g. from an older build) can never load an unknown scene or preset.
         this.atmosphere = {
-          ...DEFAULT_ATMOSPHERE,
-          ...parsed.atmosphere,
+          ...d,
+          ...a,
+          activeScene: pickValid(a.activeScene, SCENE_IDS, d.activeScene),
+          resolutionPreset: pickValid(a.resolutionPreset, RESOLUTION_PRESETS, d.resolutionPreset),
+          tapePreset: pickValid(a.tapePreset, TAPE_PRESETS, d.tapePreset),
           mixer: {
-            ...DEFAULT_ATMOSPHERE.mixer,
-            ...(parsed.atmosphere.mixer ?? {}),
+            music: clamp01(m.music, d.mixer.music),
+            ambience: clamp01(m.ambience, d.mixer.ambience),
+            rain: clamp01(m.rain, d.mixer.rain),
+            hiss: clamp01(m.hiss, d.mixer.hiss),
           },
         };
       }

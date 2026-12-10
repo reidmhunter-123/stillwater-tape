@@ -17,7 +17,14 @@ import { SnowStationScene } from './scenes/SnowStationScene';
 import { SunsetBeachScene } from './scenes/SunsetBeachScene';
 import { ZenGardenScene } from './scenes/ZenGardenScene';
 import { PocketTapeDeckUI } from './ui/PocketTapeDeckUI';
-import { KEEPSAKE_BY_RELIC, keepsakeWhisperLine } from './story/keepsakes';
+import {
+  ENDING_WHISPER,
+  KEEPSAKE_BY_RELIC,
+  KEEPSAKES,
+  TRACKS_PER_SIDE,
+  keepsakeWhisperLine,
+  type KeepsakeDefinition,
+} from './story/keepsakes';
 import { SandRakingSystem } from './zen/SandRakingSystem';
 
 class StillwaterApp {
@@ -69,11 +76,19 @@ class StillwaterApp {
   private cabinUnlockedOnce = false;
   private noteIndex = 0;
   private radioIndex = 0;
+  private cabinTapeQueue: KeepsakeDefinition[] = [];
+  private cabinTapeIndex = 0;
+  private cabinTapeTimer = 0;
+  private cabinTapePlaying = false;
+  private dawnClockProgress = 0;
   private driftActive = false;
   private noticeText = '';
   private noticeTimer = 0;
   private lastTime = performance.now();
   private elapsed = 0;
+  private readonly windowRaycaster = new THREE.Raycaster();
+  private readonly centerNdc = new THREE.Vector2(0, 0);
+  private frostWipeSoundAccum = 0;
 
   constructor() {
     this.renderer = new THREE.WebGLRenderer({
@@ -132,6 +147,28 @@ class StillwaterApp {
         this.audio.playUiClick();
         this.showNotice(lit ? 'Switched on the warm cabin table lamp.' : 'Dimmed the cabin lamp to fireplace embers.');
       },
+      onBoardRowboat: () => {
+        this.fishing.forceStow();
+        this.stopCabinTapePlayback();
+        const eyePos = this.lakeScene.boardRowboat();
+        this.player.yaw = 0;
+        this.player.pitch = -0.02;
+        this.player.position.copy(eyePos);
+        this.audio.playOarSplash();
+        this.tapeDeck.showWhisper(
+          'WOODEN ROWBOAT',
+          'The dark water is glassy and still. Hold [W] or [Click] to row gently toward the lantern on the far shore.',
+          7000
+        );
+      },
+      onLetMorningCome: () => {
+        this.dawnClockProgress = 0;
+        this.memory.completeEnding();
+        this.duckMusicForMemoryCue(9.0);
+        this.audio.playDawnResolution();
+        this.pipeline.pulseMemoryGlitch(0.65);
+        this.tapeDeck.showWhisper(ENDING_WHISPER.title, ENDING_WHISPER.line, 10500);
+      },
     });
     this.lakeScene.scene.add(this.camera);
 
@@ -162,6 +199,52 @@ class StillwaterApp {
           this.audio.playBambooKnock();
         }
       },
+      onReadSketchPad: (sketchIndex) => {
+        this.audio.playUiClick();
+        const sketches = [
+          'Sketch I · Calm Tide: "Rake slow horizontal lines east-to-west across the open center gravel."',
+          'Sketch II · Still Stone: "Trace slow circles all the way around the tall standing mossy stone on the left."',
+          'Sketch III · Full Courtyard: "Carry your rake across all corners of the white gravel without hurrying."',
+        ];
+        this.tapeDeck.showWhisper(
+          `VERANDA SKETCHBOOK · ${sketchIndex + 1}/3`,
+          sketches[sketchIndex % sketches.length],
+          7600
+        );
+      },
+      onLightStoneLantern: (side) => {
+        const newlyLit = this.memory.lightZenLantern(side);
+        if (newlyLit) {
+          this.audio.playRelicMemoryCue('matchbook');
+        }
+        const keepsakeId = side === 'west' ? 'garden-teacup' : 'garden-chime-clapper';
+        this.awardKeepsake(keepsakeId, 'zen');
+      },
+      onPatternSurfaced: (patternId) => {
+        this.audio.playZenChime(patternId === 'waves' ? 1 : patternId === 'circle' ? 3 : 5);
+        this.pipeline.pulseMemoryGlitch(0.42);
+        this.showNotice('Your rake catches something buried — a small keepsake glints in the gravel.');
+      },
+      onCollectBuriedKeepsake: (patternId) => {
+        const map = {
+          waves: 'garden-sketch-waves',
+          circle: 'garden-maple-leaf',
+          sweep: 'garden-wristband',
+        } as const;
+        this.awardKeepsake(map[patternId], 'zen');
+      },
+      onInspectCedarGate: (bothLanternsLit) => {
+        if (!bothLanternsLit && !this.memory.hasKeepsakeById('garden-route-map')) {
+          this.audio.playUiClick();
+          this.tapeDeck.showWhisper(
+            'NORTH CEDAR GATE',
+            'A folded paper is tucked beside the gate latch—too dim to make out in the fog until both stone lanterns are lit.',
+            6800
+          );
+          return;
+        }
+        this.awardKeepsake('garden-route-map', 'zen');
+      },
     });
 
     // Scene 03: The Infinite Sunset Beach (endless twilight shoreline + crashing foam waves)
@@ -173,10 +256,31 @@ class StillwaterApp {
           this.showNotice('Sitting on weathered driftwood. Press [ESC] for side-monitor view or [F] to skip stones.');
         }
       },
-      onInteractShoreRelic: (title, whisper) => {
-        this.audio.playBeachMemoryChime();
-        this.pipeline.pulseMemoryGlitch(0.6);
-        this.tapeDeck.showWhisper(`WASHED ASHORE · ${title}`, `"${whisper}"`, 7400);
+      onUncorkBottle: () => {
+        this.awardKeepsake('shore-bottle', 'cork');
+      },
+      onBeachcombTideFind: () => {
+        const tidePoolIds = [
+          'shore-sand-dollar',
+          'shore-cassette-case',
+          'shore-compass',
+          'shore-polaroid-strip',
+        ];
+        const nextId = tidePoolIds.find((id) => !this.memory.hasKeepsakeById(id));
+        if (nextId) {
+          this.awardKeepsake(nextId, 'beach');
+        } else {
+          this.audio.playBeachMemoryChime();
+          this.showNotice('Only smooth sea glass and wet pebbles left in the receding surf.');
+        }
+      },
+      onSandWritingWashedAway: () => {
+        if (!this.memory.hasKeepsakeById('shore-sand-words')) {
+          this.awardKeepsake('shore-sand-words', 'beach');
+        } else {
+          this.audio.playBeachMemoryChime();
+          this.showNotice('The warm sunset tide washes your letters gently out to sea.');
+        }
       },
     });
 
@@ -234,15 +338,43 @@ class StillwaterApp {
           5200
         );
       },
-      onRingStationBell: (summoned) => {
+      onRingStationBell: (summoned, unlockedSecondCall) => {
         this.audio.playStationBell();
-        this.showNotice(
-          summoned
-            ? 'The brass bell rings across the snowy pines. A distant headlight answers down the tracks...'
-            : 'The frosted brass bell echoes softly into the snowfall.'
-        );
+        if (unlockedSecondCall) {
+          this.showNotice(
+            'The brass bell rings across the snowy pines. Down at the platform edge, the payphone begins to answer...'
+          );
+        } else {
+          this.showNotice(
+            summoned
+              ? 'The brass bell rings across the snowy pines. A distant headlight answers down the tracks...'
+              : 'The frosted brass bell echoes softly into the snowfall.'
+          );
+        }
       },
-      onAnswerPayphone: () => {
+      onPayphoneAutoRing: () => {
+        if (this.activeSceneId === 'snow-station' && this.hasEntered) {
+          this.audio.playDistantPayphoneRing();
+          this.showNotice('The snowy payphone at the far end of the platform is ringing...');
+        }
+      },
+      onAnswerPayphone: (stage) => {
+        if (stage === 'first') {
+          this.awardKeepsake('station-voicemail-1', 'voicemail');
+          return;
+        }
+        if (stage === 'second') {
+          this.awardKeepsake('station-voicemail-2', 'voicemail');
+          if (
+            this.memory.hasKeepsakeById('station-ticket-stub') &&
+            this.memory.hasKeepsakeById('station-spectacles') &&
+            this.memory.hasKeepsakeById('station-frosted-glass') &&
+            !this.memory.hasKeepsakeById('station-final-note')
+          ) {
+            this.showNotice('A folded note has appeared on the north-east table aboard the midnight train.');
+          }
+          return;
+        }
         this.audio.playPayphoneRing();
         this.pipeline.pulseMemoryGlitch(0.45);
         const lines = [
@@ -253,6 +385,12 @@ class StillwaterApp {
         const line = lines[this.payphoneIndex % lines.length];
         this.payphoneIndex++;
         this.tapeDeck.showWhisper('SNOWY PAYPHONE', line, 6800);
+      },
+      onCollectTrainKeepsake: (id) => {
+        this.awardKeepsake(id, id === 'station-final-note' ? 'bell' : 'beach');
+      },
+      onWindowFrostCleared: () => {
+        this.awardKeepsake('station-frosted-glass', 'beach');
       },
       onTrainHorn: (distant) => {
         if (this.activeSceneId === 'snow-station' && this.hasEntered) {
@@ -319,7 +457,14 @@ class StillwaterApp {
     });
 
     // Scene 03 Tactile Flat-Stone Skipping System
-    this.stoneSkipping = new StoneSkippingSystem(this.camera, this.beachScene, this.audio);
+    this.stoneSkipping = new StoneSkippingSystem(this.camera, this.beachScene, this.audio, {
+      onGoodSkip: (bounces) => {
+        this.beachScene.triggerTidePullback(this.player.position.x);
+        this.showNotice(
+          `${bounces} clean skips — the sunset tide draws back, exposing glistening wet sand.`
+        );
+      },
+    });
 
     // Pocket Tape Deck Sanctuary UI
     this.tapeDeck = new PocketTapeDeckUI(this.memory, this.audio, this.spotify, {
@@ -340,6 +485,14 @@ class StillwaterApp {
     const returningFromSpotify = new URLSearchParams(window.location.search).has('code');
     this.spotify.subscribe((snap) => {
       this.audio.setExternalMusicPlaying(snap.playing);
+      if (snap.playing && this.cabinTapePlaying) {
+        this.stopCabinTapePlayback();
+      }
+      this.lakeScene.updateCabinRadioPrompt(
+        this.cabinTapePlaying,
+        this.memory.getFoundTrackCount(),
+        snap.connected && snap.deviceReady && snap.playing
+      );
     });
     void this.spotify.init().then((connected) => {
       if (connected && returningFromSpotify) {
@@ -348,6 +501,7 @@ class StillwaterApp {
     });
 
     // React to persisted Memory & Atmosphere updates
+    this.dawnClockProgress = this.memory.isDawnActive() ? 1 : 0;
     this.memory.subscribe(() => this.syncAtmosphereAndWorld());
     this.syncAtmosphereAndWorld();
 
@@ -511,6 +665,12 @@ class StillwaterApp {
     this.fishing.forceStow();
     this.raking.setActive(false);
     this.stoneSkipping.setActive(false);
+    this.stopCabinTapePlayback();
+    this.noticeText = '';
+    this.noticeTimer = 0;
+    if (this.lakeScene.isInRowboat()) {
+      this.lakeScene.exitRowboatToDock();
+    }
 
     this.activeSceneId = nextSceneId;
     const nextScene = this.getActiveScene();
@@ -610,6 +770,22 @@ class StillwaterApp {
     this.lakeScene.applyWorldShift(shift);
     this.lakeScene.syncRelicDisplay(this.memory.getDiscoveredRelics());
     this.lakeScene.updateCabinDoorPrompt(this.memory.hasRelic('motelKey'));
+    const spSnap = this.spotify.getSnapshot();
+    this.lakeScene.updateCabinRadioPrompt(
+      this.cabinTapePlaying,
+      shift.totalTracksFound,
+      spSnap.connected && spSnap.deviceReady && spSnap.playing
+    );
+    const discoveredIds = new Set(
+      KEEPSAKES.filter((k) => this.memory.hasKeepsake(k)).map((k) => k.id)
+    );
+    this.zenScene.syncStoryState({
+      westLanternLit: this.memory.isZenLanternLit('west'),
+      eastLanternLit: this.memory.isZenLanternLit('east'),
+      discoveredIds,
+    });
+    this.snowScene.applyWorldShift(shift);
+    this.snowScene.syncStoryState(discoveredIds);
 
     this.audio.setActiveSceneProfile(this.activeSceneId);
     this.audio.setRainEnabled(atmo.rainEnabled);
@@ -650,7 +826,9 @@ class StillwaterApp {
           ? 'TAPE 03 · SUNSET SHORE'
           : this.activeSceneId === 'snow-station'
             ? 'TAPE 04 · SNOW STATION'
-            : 'SIDE A · DARK LAKE';
+            : shift.dawnActive
+              ? 'DAWN · DARK LAKE'
+              : 'SIDE A · DARK LAKE';
     const rainTag = atmo.rainEnabled
       ? this.activeSceneId === 'snow-station'
         ? ' · BLIZZARD'
@@ -658,8 +836,8 @@ class StillwaterApp {
       : '';
     const camTag = atmo.cameraDrift ? ' · DRIFT CAM' : '';
     const memTag =
-      this.activeSceneId === 'dark-lake' && shift.discoveredCount > 0
-        ? ` · ${shift.discoveredCount}/6 MEMORIES`
+      shift.totalTracksFound > 0
+        ? ` · ${shift.totalTracksFound}/${KEEPSAKES.length} TRACKS`
         : '';
     this.vhsMetaEl.textContent = `${sceneTag}${rainTag}${camTag}${memTag}`;
 
@@ -771,7 +949,45 @@ class StillwaterApp {
       return;
     }
 
-    // When playing built-in tapes, turning the cabin radio dial cycles through the 4 dream-jazz moods!
+    // If the cabin tape playback is currently rolling, stop it and switch over to the FM radio dial
+    if (this.cabinTapePlaying) {
+      this.stopCabinTapePlayback();
+      this.cycleCabinFmStation();
+      return;
+    }
+
+    // Play the recovered Side A or Side B cassette tracks in calm sequence inside the cabin!
+    const preferredSide = this.tapeDeck.getSelectedSide();
+    const sideTracks = (side: 'A' | 'B') =>
+      KEEPSAKES.filter((k) =>
+        side === 'A' ? k.track <= TRACKS_PER_SIDE : k.track > TRACKS_PER_SIDE
+      ).filter((k) => this.memory.hasKeepsake(k));
+
+    let queue = sideTracks(preferredSide);
+    let sideLabel = preferredSide;
+    if (queue.length === 0) {
+      const otherSide = preferredSide === 'A' ? 'B' : 'A';
+      queue = sideTracks(otherSide);
+      sideLabel = otherSide;
+    }
+
+    if (queue.length > 0) {
+      this.cabinTapeQueue = queue;
+      this.cabinTapeIndex = 0;
+      this.cabinTapeTimer = 7.8;
+      this.cabinTapePlaying = true;
+      this.lakeScene.updateCabinRadioPrompt(true, this.memory.getFoundTrackCount(), false);
+      this.showNotice(
+        `Playing Side ${sideLabel} on the cabin deck (${queue.length} recovered ${queue.length === 1 ? 'track' : 'tracks'}). Press [E] again for FM.`
+      );
+      this.playCurrentCabinTapeTrack();
+      return;
+    }
+
+    this.cycleCabinFmStation();
+  }
+
+  private cycleCabinFmStation(): void {
     const order = ['noir', 'lofiRhodes', 'liminalDrone', 'dinerJazz'] as const;
     const cur = this.memory.getAtmosphere().tapePreset;
     const next = order[(order.indexOf(cur) + 1) % order.length];
@@ -786,6 +1002,41 @@ class StillwaterApp {
     const line = broadcasts[order.indexOf(next)];
     this.radioIndex++;
     this.tapeDeck.showWhisper('CABIN RADIO DIAL', line, 6200);
+  }
+
+  private playCurrentCabinTapeTrack(): void {
+    const keepsake = this.cabinTapeQueue[this.cabinTapeIndex];
+    if (!keepsake) {
+      this.stopCabinTapePlayback();
+      return;
+    }
+    this.pipeline.pulseMemoryGlitch(0.45);
+    this.duckMusicForMemoryCue(4.5);
+    if (keepsake.relicId) {
+      this.audio.playRelicMemoryCue(keepsake.relicId);
+    } else {
+      this.audio.playBeachMemoryChime();
+    }
+    const num = String(keepsake.track).padStart(2, '0');
+    this.tapeDeck.showWhisper(
+      `CABIN TAPE · TRACK ${num} · ${keepsake.name.toUpperCase()}`,
+      keepsakeWhisperLine(keepsake),
+      7200
+    );
+  }
+
+  private stopCabinTapePlayback(): void {
+    if (!this.cabinTapePlaying) return;
+    this.cabinTapePlaying = false;
+    this.cabinTapeQueue = [];
+    this.cabinTapeIndex = 0;
+    this.cabinTapeTimer = 0;
+    const sp = this.spotify.getSnapshot();
+    this.lakeScene.updateCabinRadioPrompt(
+      false,
+      this.memory.getFoundTrackCount(),
+      sp.connected && sp.deviceReady && sp.playing
+    );
   }
 
   private handleCabinNote(): void {
@@ -846,6 +1097,57 @@ class StillwaterApp {
     }, seconds * 1000);
   }
 
+  /**
+   * Shared keepsake recovery helper across all four places: ducks active music gently,
+   * plays an atmospheric cue, displays the keepsake whisper, and logs tape progress.
+   */
+  private awardKeepsake(
+    id: string,
+    cue: 'beach' | 'zen' | 'cork' | 'bell' | 'voicemail' = 'beach'
+  ): boolean {
+    const result = this.memory.discoverKeepsakeById(id);
+    if (!result) return false;
+    const { keepsake, isNew } = result;
+
+    this.duckMusicForMemoryCue(4.8);
+    this.pipeline.pulseMemoryGlitch(isNew ? 0.8 : 0.45);
+
+    if (cue === 'cork') {
+      this.audio.playCorkPop();
+      this.audio.playBeachMemoryChime();
+    } else if (cue === 'zen') {
+      this.audio.playZenChime(keepsake.track);
+    } else if (cue === 'bell') {
+      this.audio.playStationBell();
+      this.audio.playBeachMemoryChime();
+    } else if (cue === 'voicemail') {
+      this.audio.playPayphoneRing();
+      this.audio.playBeachMemoryChime();
+    } else {
+      this.audio.playBeachMemoryChime();
+    }
+
+    const trackNum = String(keepsake.track).padStart(2, '0');
+    this.tapeDeck.showWhisper(
+      isNew ? `${keepsake.tag} · TRACK ${trackNum}` : `${keepsake.tag} · ECHO`,
+      keepsakeWhisperLine(keepsake),
+      8400
+    );
+
+    if (isNew) {
+      if (this.memory.isTapeComplete()) {
+        this.showNotice(
+          `All ${KEEPSAKES.length} tracks recovered. Something waits beside the dock at Dark Lake.`
+        );
+      } else {
+        this.showNotice(
+          `Track ${trackNum} added to your tape (${this.memory.getFoundTrackCount()}/${KEEPSAKES.length}).`
+        );
+      }
+    }
+    return isNew;
+  }
+
   private showNotice(text: string): void {
     this.noticeText = text;
     this.noticeTimer = 3.8;
@@ -873,7 +1175,28 @@ class StillwaterApp {
     return best;
   }
 
-  private updateVhsClock(): void {
+  private updateVhsClock(dt: number): void {
+    const pad = (n: number) => String(n).padStart(2, '0');
+
+    // After letting morning come on Dark Lake, the clock finally moves past 02:14 into sunrise!
+    if (this.memory.isDawnActive()) {
+      this.dawnClockProgress = Math.min(1, this.dawnClockProgress + dt * 0.12);
+      const startSec = 2 * 3600 + 14 * 60;
+      const dawnSec = 6 * 3600;
+      const eased = this.dawnClockProgress * this.dawnClockProgress * (3 - 2 * this.dawnClockProgress);
+      const curSec =
+        this.dawnClockProgress < 1
+          ? Math.floor(THREE.MathUtils.lerp(startSec, dawnSec, eased))
+          : (dawnSec + Math.floor(this.elapsed)) % 86400;
+      const h24 = Math.floor(curSec / 3600);
+      const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+      const m = Math.floor((curSec % 3600) / 60);
+      const s = curSec % 60;
+      this.vhsClockEl.textContent = `${pad(h12)}:${pad(m)}:${pad(s)} ${h24 < 12 ? 'AM' : 'PM'}`;
+      return;
+    }
+    this.dawnClockProgress = 0;
+
     // Liminal quirk: once you dredge up the Stopped Wristwatch, time freezes at 02:14 AM!
     if (this.memory.hasRelic('wristwatch')) {
       const flick = Math.floor(this.elapsed * 2) % 2 === 0 ? ':' : ' ';
@@ -885,7 +1208,6 @@ class StillwaterApp {
     const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
     const m = Math.floor((baseSeconds % 3600) / 60);
     const s = baseSeconds % 60;
-    const pad = (n: number) => String(n).padStart(2, '0');
     // Long side-monitor sessions roll past noon/midnight, so derive AM/PM instead of hardcoding it.
     this.vhsClockEl.textContent = `${pad(h12)}:${pad(m)}:${pad(s)} ${h24 < 12 ? 'AM' : 'PM'}`;
   }
@@ -976,6 +1298,52 @@ class StillwaterApp {
           this.promptBarEl.classList.add('hidden');
         }
         if (this.noticeTimer > 0) this.noticeTimer -= dt;
+      } else if (this.activeSceneId === 'dark-lake' && this.lakeScene.isInRowboat()) {
+        // Calm wooden rowboat glide across Dark Lake toward the far shore
+        this.inspectBarEl.classList.add('hidden');
+        this.audio.setIndoors(false);
+        const rowing = input.moveY > 0.2 || input.primaryHeld;
+        const step = this.lakeScene.stepRowboat(dt, this.elapsed, rowing);
+        this.player.rideSeat(step.seatEyePos, input, step.rollTilt);
+
+        if (step.oarSplashed) {
+          this.audio.playOarSplash();
+        }
+        if (step.arrivedJustNow) {
+          this.showNotice('The wooden bow touches the quiet far shore.');
+        }
+
+        const nearestInteract = this.findNearestInteractable();
+        this.reticleEl.classList.toggle('active', Boolean(nearestInteract));
+        if (input.interactPressed) {
+          if (nearestInteract) {
+            nearestInteract.onInteract();
+          } else {
+            const ret = this.lakeScene.exitRowboatToDock();
+            this.player.spawn(ret.position, ret.yaw, -0.02, this.lakeScene);
+            this.audio.playOarSplash();
+            this.showNotice('Stepped back onto the weathered wooden dock.');
+          }
+        }
+
+        if (this.noticeTimer > 0) this.noticeTimer -= dt;
+        const boatPrompt =
+          this.noticeTimer > 0
+            ? this.noticeText
+            : nearestInteract
+              ? nearestInteract.label
+              : this.lakeScene.hasReachedFarShore()
+                ? this.memory.isDawnActive()
+                  ? '[E] Return to the wooden dock'
+                  : 'Look at the glowing far-shore lantern  ·  [E] Return to dock'
+                : 'Hold [W] or [Click] to row across the lake  ·  [E] Return to dock';
+
+        if (boatPrompt && !this.memory.getAtmosphere().driftMode) {
+          this.promptBarEl.textContent = this.localizePrompt(boatPrompt);
+          this.promptBarEl.classList.remove('hidden');
+        } else {
+          this.promptBarEl.classList.add('hidden');
+        }
       } else {
         // First-person exploration & scene-specific activity step
         this.player.update(dt, this.elapsed, input, activeScene);
@@ -1091,11 +1459,32 @@ class StillwaterApp {
           this.inspectBarEl.classList.add('hidden');
           this.hintRodEl.classList.toggle('lit', this.snowScene.hasTrainTicket());
 
-          const trainHint = this.snowScene.isAboardTrain()
-            ? 'Riding the midnight train  ·  [E] Window seat or Stop cord at door'
-            : !this.inputManager.isCaptureActive()
-              ? 'Mouse free for other monitors  ·  Click station to look around'
-              : '';
+          let frostPrompt = '';
+          if (this.snowScene.isAboardTrain()) {
+            this.windowRaycaster.setFromCamera(this.centerNdc, this.camera);
+            const hits = this.windowRaycaster.intersectObject(this.snowScene.foggedWindowMesh, false);
+            if (hits.length > 0 && hits[0].distance < 3.4) {
+              if (input.primaryHeld) {
+                this.snowScene.wipeWindowFrost(hits[0].point);
+                this.frostWipeSoundAccum += dt;
+                if (this.frostWipeSoundAccum > 0.22) {
+                  this.frostWipeSoundAccum = 0;
+                  this.audio.playSandRakeStroke(0.2);
+                }
+                frostPrompt = 'Wiping a clear track through the frosted train window...';
+              } else {
+                frostPrompt = 'Hold [Click] Draw on the frosted train window';
+              }
+            }
+          }
+
+          const trainHint = frostPrompt
+            ? frostPrompt
+            : this.snowScene.isAboardTrain()
+              ? 'Riding the midnight train  ·  [E] Window seat or Stop cord at door'
+              : !this.inputManager.isCaptureActive()
+                ? 'Mouse free for other monitors  ·  Click station to look around'
+                : '';
 
           const promptText =
             this.noticeTimer > 0
@@ -1114,10 +1503,26 @@ class StillwaterApp {
       }
     }
 
+    // Step sequential cabin tape playback when rolling in Dark Lake
+    if (this.cabinTapePlaying && this.activeSceneId === 'dark-lake') {
+      this.cabinTapeTimer -= dt;
+      if (this.cabinTapeTimer <= 0) {
+        this.cabinTapeIndex += 1;
+        if (this.cabinTapeIndex >= this.cabinTapeQueue.length) {
+          this.stopCabinTapePlayback();
+          this.audio.playUiClick();
+          this.showNotice('Side finished — the cassette clicks softly to a stop.');
+        } else {
+          this.cabinTapeTimer = 7.8;
+          this.playCurrentCabinTapeTrack();
+        }
+      }
+    }
+
     // Update active world visuals, spatial audio listener, and VHS clock
     activeScene.update(dt, this.elapsed, this.camera.position);
     this.audio.updateListener(this.camera, activeScene.getSpatialAnchors());
-    this.updateVhsClock();
+    this.updateVhsClock(dt);
 
     // Render active scene through PS1 low-res + VHS faded-memory pipeline
     this.pipeline.render(activeScene.scene, this.camera, dt, this.elapsed);

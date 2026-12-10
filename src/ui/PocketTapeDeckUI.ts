@@ -96,6 +96,8 @@ export class PocketTapeDeckUI {
   private readonly captionsBtn = document.getElementById('toggle-captions-btn')!;
   private readonly camDriftBtn = document.getElementById('toggle-cam-drift-btn');
   private readonly fullscreenBtn = document.getElementById('toggle-fullscreen-btn');
+  private readonly dawnToggleRow = document.getElementById('dawn-toggle-row');
+  private readonly dawnBtn = document.getElementById('toggle-dawn-btn');
   private readonly resetBtn = document.getElementById('reset-memory-btn')!;
 
   // Mixer faders
@@ -160,6 +162,10 @@ export class PocketTapeDeckUI {
 
   public isOpen(): boolean {
     return this.open;
+  }
+
+  public getSelectedSide(): TapeSide {
+    return this.tapeSide;
   }
 
   public setOpen(open: boolean): void {
@@ -339,6 +345,16 @@ export class PocketTapeDeckUI {
       const isFs = Boolean(document.fullscreenElement);
       this.fullscreenBtn.textContent = `FULLSCREEN: ${isFs ? 'ON' : 'OFF'}`;
       this.fullscreenBtn.classList.toggle('active', isFs);
+    }
+
+    if (this.dawnToggleRow && this.dawnBtn) {
+      const unlocked = this.memory.isEndingReached();
+      this.dawnToggleRow.classList.toggle('hidden', !unlocked);
+      if (unlocked) {
+        const isDawn = this.memory.isDawnActive();
+        this.dawnBtn.textContent = isDawn ? 'LAKE TIME: DAWN' : 'LAKE TIME: 02:14 AM';
+        this.dawnBtn.classList.toggle('active', isDawn);
+      }
     }
 
     // Mixer faders
@@ -633,6 +649,11 @@ export class PocketTapeDeckUI {
       } else {
         void document.documentElement.requestFullscreen().catch(() => {});
       }
+    });
+
+    this.dawnBtn?.addEventListener('click', () => {
+      this.audio.playUiClick();
+      this.memory.setDawnActive(!this.memory.isDawnActive());
     });
 
     document.addEventListener('fullscreenchange', () => {

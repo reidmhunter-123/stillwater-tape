@@ -68,6 +68,7 @@ export interface FishDefinition {
 
 export interface WorldShiftState {
   discoveredCount: number;
+  totalTracksFound: number;
   unlockedStems: Record<StemId, boolean>;
   cabinWarmth: number;        // 0..1
   fogDensityShift: number;    // subtle adjustment to exponential fog
@@ -75,6 +76,11 @@ export interface WorldShiftState {
   horizonShimmer: number;     // 0..1
   radioClarity: number;       // 0..1
   dinerWarmth: number;        // 0..1
+  /** Cross-scene echoes & endgame flags */
+  secondCabinMug: boolean;
+  litZenLanternCount: number;
+  rowboatAvailable: boolean;
+  dawnActive: boolean;
 }
 
 export interface WalkableResult {

@@ -86,6 +86,7 @@ void main() {
 
 const OCEAN_VERTEX = /* glsl */ `
 uniform float uTime;
+uniform float uTidePullback;
 
 varying vec3 vWorldPos;
 varying float vCrest;
@@ -111,9 +112,9 @@ void main() {
 
   float height = (swell1 * 0.24 + swell2 * 0.11 + swell3 * 0.06) * shallowFactor + crest * 0.26;
 
-  // Smooth shoreline swash washing up and down the wet sand on ~8.7s rhythm
+  // Smooth shoreline swash washing up and down the wet sand on ~8.7s rhythm (pulls back after a good skip!)
   float tideCycle = sin(uTime * 0.72 + sin(wx * 0.04) * 0.8);
-  float swashEdge = smoothstep(-2.0, 2.2, wz + tideCycle * 1.45);
+  float swashEdge = smoothstep(-2.0, 2.2, wz + tideCycle * 1.45 + uTidePullback * 3.4);
   height = mix(height, 0.04 + (1.0 - swashEdge) * 0.04, smoothstep(3.0, 0.0, seaDist));
 
   vec3 pos = position;
@@ -131,6 +132,7 @@ const OCEAN_FRAGMENT = /* glsl */ `
 precision highp float;
 
 uniform float uTime;
+uniform float uTidePullback;
 uniform vec3 uFogColor;
 uniform float uFogDensity;
 uniform vec3 uSunDir;
@@ -149,7 +151,7 @@ float hash21(vec2 p) {
 void main() {
   // Trim the receding swash tongue smoothly so the tide washes naturally up & down the wet sand
   float tideCycle = sin(uTime * 0.72 + sin(vWorldPos.x * 0.04) * 0.8);
-  float shoreLineZ = 0.85 + tideCycle * 1.65 + sin(vWorldPos.x * 0.25 + uTime * 0.4) * 0.28;
+  float shoreLineZ = 0.85 + tideCycle * 1.65 - uTidePullback * 3.4 + sin(vWorldPos.x * 0.25 + uTime * 0.4) * 0.28;
   float distPastEdge = vWorldPos.z - shoreLineZ;
   if (distPastEdge > 0.0) discard;
 
@@ -288,43 +290,17 @@ void main() {
 
 export interface SunsetBeachCallbacks {
   onInteractDriftwoodSit: (seatPos: THREE.Vector3, facingYaw: number) => void;
-  onInteractShoreRelic: (title: string, whisper: string) => void;
+  onUncorkBottle: () => void;
+  onBeachcombTideFind: () => void;
+  onSandWritingWashedAway: () => void;
 }
-
-const SHORE_CURIOSITIES: { title: string; whisper: string; color: number }[] = [
-  {
-    title: 'SEA-GLASS BOTTLE',
-    whisper: 'Inside, a folded diner receipt from Oct 19 — the ink washed pale by salt.',
-    color: 0x6fd0b8,
-  },
-  {
-    title: 'SUN-BLEACHED CASSETTE',
-    whisper: 'Warm plastic, fine sand in the spools. You could swear you already pulled its twin from a dark lake.',
-    color: 0xd8c6a2,
-  },
-  {
-    title: 'RUSTED PAYPHONE TOKEN',
-    whisper: 'Stamped with a single pine tree on one side and worn completely smooth by the tide on the other.',
-    color: 0xc9964e,
-  },
-  {
-    title: 'SALT-CRUSTED COMPASS',
-    whisper: 'No matter how far east or west you walk, the needle stays frozen pointing straight into the sunset.',
-    color: 0xb8a27a,
-  },
-  {
-    title: 'FADED MOTEL KEYCARD (#4)',
-    whisper: 'Even out here where the highway ends, the same room number keeps washing back ashore.',
-    color: 0x458068,
-  },
-];
 
 interface CoastalChunk {
   group: THREE.Group;
   chunkIndex: number;
   driftwoodLocalX: number;
-  relicLocalX: number;
-  relicMesh: THREE.Mesh;
+  bottleLocalX: number;
+  bottleGroup: THREE.Group;
   grassMeshes: { mesh: THREE.Object3D; phase: number }[];
 }
 
@@ -348,6 +324,25 @@ export class SunsetBeachScene implements LiminalScene {
   private readonly skyMesh: THREE.Mesh;
   private readonly oceanMesh: THREE.Mesh;
   private readonly sandMesh: THREE.Mesh;
+  public readonly sandWritingMesh: THREE.Mesh;
+
+  // Live wet-sand writing overlay canvas (fades gracefully when the next wave washes over it!)
+  private readonly writeCanvas: HTMLCanvasElement;
+  private readonly writeCtx: CanvasRenderingContext2D;
+  private readonly writeTexture: THREE.CanvasTexture;
+  private readonly writeWidth = 8.0;
+  private readonly writeDepth = 3.2;
+  private writeCenterX = 0;
+  private writeStrokeLength = 0;
+  private writePendingWash = false;
+
+  // Tide pullback state (triggered by skipping stones -> exposes hidden wet-sand keepsake!)
+  private tidePullbackTarget = 0;
+  private tidePullbackCurrent = 0;
+  private tidePullbackTimer = 0;
+  private readonly tideFindMesh: THREE.Group;
+  private readonly tideFindPos = new THREE.Vector3(0, 0.08, -0.35);
+  private tideFindExposed = false;
 
   private readonly chunkWidth = 64;
   private readonly chunks: CoastalChunk[] = [];
@@ -355,12 +350,13 @@ export class SunsetBeachScene implements LiminalScene {
   private rippleCursor = 0;
   private elapsedCache = 0;
 
-  // Dynamic interactables that snap seamlessly to whichever coastal chunk is nearest the player
+  // Dynamic interactables
+  private readonly callbacks: SunsetBeachCallbacks;
   private readonly driftwoodInteractable: InteractableTarget;
-  private readonly relicInteractable: InteractableTarget;
+  private readonly bottleInteractable: InteractableTarget;
+  private readonly tideCombInteractable: InteractableTarget;
   private readonly driftwoodWorldPos = new THREE.Vector3(3.5, 0.35, 4.4);
-  private readonly relicWorldPos = new THREE.Vector3(-4.2, 0.25, 2.2);
-  private curiosityCursor = 0;
+  private readonly bottleWorldPos = new THREE.Vector3(-4.2, 0.25, 2.2);
 
   // Optional coastal dusk rain streaks
   private readonly rainLines: THREE.LineSegments;
@@ -377,6 +373,7 @@ export class SunsetBeachScene implements LiminalScene {
   };
 
   constructor(callbacks: SunsetBeachCallbacks) {
+    this.callbacks = callbacks;
     this.scene = new THREE.Scene();
 
     // Warm dusty twilight rose-plum haze
@@ -424,6 +421,7 @@ export class SunsetBeachScene implements LiminalScene {
       depthWrite: true,
       uniforms: {
         uTime: { value: 0 },
+        uTidePullback: { value: 0 },
         uFogColor: { value: fogColor.clone() },
         uFogDensity: { value: this.fog.density },
         uSunDir: { value: sunDir.clone() },
@@ -452,6 +450,52 @@ export class SunsetBeachScene implements LiminalScene {
     this.sandMesh = new THREE.Mesh(sandGeo, this.sandMaterial);
     this.sandMesh.position.set(0, 0, 19);
     this.scene.add(this.sandMesh);
+
+    // 4b. Live Wet-Sand Writing Surface along the gleaming tide edge
+    this.writeCanvas = document.createElement('canvas');
+    this.writeCanvas.width = 256;
+    this.writeCanvas.height = 128;
+    this.writeCtx = this.writeCanvas.getContext('2d')!;
+    this.writeTexture = new THREE.CanvasTexture(this.writeCanvas);
+    this.writeTexture.magFilter = THREE.NearestFilter;
+    this.writeTexture.minFilter = THREE.NearestFilter;
+    const writeGeo = new THREE.PlaneGeometry(this.writeWidth, this.writeDepth);
+    writeGeo.rotateX(-Math.PI / 2);
+    const writeMat = new THREE.MeshBasicMaterial({
+      map: this.writeTexture,
+      transparent: true,
+      opacity: 0.85,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+    });
+    this.sandWritingMesh = new THREE.Mesh(writeGeo, writeMat);
+    this.sandWritingMesh.position.set(0, this.getSandHeight(0, 2.95) + 0.03, 2.95);
+    this.sandWritingMesh.rotation.x = -0.055; // Matches gentle beach slope cleanly!
+    this.scene.add(this.sandWritingMesh);
+
+    // 4c. Glinting Low-Tide Beachcombing Find (exposed when a good stone skip draws the tide back!)
+    this.tideFindMesh = new THREE.Group();
+    const glintCore = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.11, 0),
+      new THREE.MeshBasicMaterial({ color: 0xffe2a4 })
+    );
+    glintCore.scale.set(1.25, 0.55, 1.35);
+    const glintRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.16, 0.24, 12),
+      new THREE.MeshBasicMaterial({
+        color: 0xffc672,
+        transparent: true,
+        opacity: 0.5,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+    );
+    glintRing.rotation.x = -Math.PI / 2;
+    glintRing.position.y = 0.03;
+    this.tideFindMesh.add(glintCore, glintRing);
+    this.tideFindMesh.visible = false;
+    this.scene.add(this.tideFindMesh);
 
     // 5. Three seamlessly wrapping 64m coastal landmark chunks (infinite east-west shoreline!)
     for (let c = -1; c <= 1; c++) {
@@ -495,18 +539,84 @@ export class SunsetBeachScene implements LiminalScene {
       },
     };
 
-    this.relicInteractable = {
-      id: 'beach-relic',
-      label: '[E] Inspect glinting object in wet sand',
-      sublabel: 'Washed ashore by the sunset tide',
-      position: this.relicWorldPos,
-      radius: 2.2,
+    this.bottleInteractable = {
+      id: 'beach-bottle',
+      label: '[E] Uncork sea-glass bottle',
+      sublabel: 'A folded slip of paper rests inside',
+      position: this.bottleWorldPos,
+      radius: 2.3,
       onInteract: () => {
-        const item = SHORE_CURIOSITIES[this.curiosityCursor % SHORE_CURIOSITIES.length];
-        this.curiosityCursor++;
-        callbacks.onInteractShoreRelic(item.title, item.whisper);
+        callbacks.onUncorkBottle();
       },
     };
+
+    this.tideCombInteractable = {
+      id: 'beach-tide-find',
+      label: '[E] Comb exposed wet sand',
+      sublabel: 'Something glints where the tide drew back',
+      position: this.tideFindPos,
+      radius: 0, // Active while tide is drawn back!
+      onInteract: () => {
+        if (!this.tideFindExposed) return;
+        this.tideFindExposed = false;
+        this.tideFindMesh.visible = false;
+        this.tideCombInteractable.radius = 0;
+        callbacks.onBeachcombTideFind();
+      },
+    };
+  }
+
+  /**
+   * Called after a 2+ bounce stone skip: gently draws the ocean tide back for ~18s,
+   * revealing a glinting keepsake in the exposed wet sand right in front of the player!
+   */
+  public triggerTidePullback(playerX: number): void {
+    this.tidePullbackTarget = 1.0;
+    this.tidePullbackTimer = 18.0;
+    this.tideFindExposed = true;
+    const findX = playerX + (Math.random() - 0.5) * 2.2;
+    const findZ = -0.35;
+    this.tideFindPos.set(findX, this.getSandHeight(findX, findZ) + 0.14, findZ);
+    this.tideFindMesh.position.copy(this.tideFindPos);
+    this.tideFindMesh.visible = true;
+    this.tideCombInteractable.radius = 2.6;
+  }
+
+  /**
+   * Traces dark finger-carved letters directly into the gleaming wet sand along the shoreline.
+   */
+  public traceSandWriting(x0: number, z0: number, x1: number, z1: number): number {
+    const dx = x1 - x0;
+    const dz = z1 - z0;
+    const dist = Math.hypot(dx, dz);
+    if (dist < 0.005) return 0;
+
+    const toU = (wx: number) => ((wx - this.writeCenterX) / this.writeWidth + 0.5) * this.writeCanvas.width;
+    const toV = (wz: number) => ((wz - 2.95) / this.writeDepth + 0.5) * this.writeCanvas.height;
+
+    const ctx = this.writeCtx;
+    ctx.strokeStyle = 'rgba(26, 14, 18, 0.85)';
+    ctx.lineWidth = 4.5;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(toU(x0), toV(z0));
+    ctx.lineTo(toU(x1), toV(z1));
+    ctx.stroke();
+
+    // Soft pale wet-sand rim highlight beside the traced groove
+    ctx.strokeStyle = 'rgba(235, 160, 118, 0.35)';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(toU(x0) + 2, toV(z0) + 2);
+    ctx.lineTo(toU(x1) + 2, toV(z1) + 2);
+    ctx.stroke();
+
+    this.writeTexture.needsUpdate = true;
+    this.writeStrokeLength += dist;
+    if (this.writeStrokeLength >= 1.25) {
+      this.writePendingWash = true;
+    }
+    return dist;
   }
 
   public getSpawnPoint(): { position: THREE.Vector3; yaw: number; pitch: number } {
@@ -536,7 +646,7 @@ export class SunsetBeachScene implements LiminalScene {
   }
 
   public getInteractables(): InteractableTarget[] {
-    return [this.driftwoodInteractable, this.relicInteractable];
+    return [this.driftwoodInteractable, this.bottleInteractable, this.tideCombInteractable];
   }
 
   public setRainEnabled(enabled: boolean): void {
@@ -563,9 +673,10 @@ export class SunsetBeachScene implements LiminalScene {
   }
 
   public constrainPosition(desired: THREE.Vector3): WalkableResult {
-    // INFINITE east-west walking along X! Bounded gently between shallow surf (z=0.6) and soft dunes (z=16.5)
+    // INFINITE east-west walking along X! Allows stepping onto exposed wet sand when tide pulls back!
     const x = desired.x;
-    const z = Math.max(0.65, Math.min(16.5, desired.z));
+    const minZ = this.tidePullbackCurrent > 0.35 ? -1.45 : 0.65;
+    const z = Math.max(minZ, Math.min(16.5, desired.z));
     const elevation = this.getSandHeight(x, z);
 
     return {
@@ -581,9 +692,51 @@ export class SunsetBeachScene implements LiminalScene {
     this.elapsedCache = elapsed;
     this.rainCurrent += (this.rainTarget - this.rainCurrent) * Math.min(1, dt * 1.4);
 
+    // Smoothly step tide pullback timer after a good stone skip
+    if (this.tidePullbackTimer > 0) {
+      this.tidePullbackTimer -= dt;
+      if (this.tidePullbackTimer <= 0) {
+        this.tidePullbackTarget = 0;
+        this.tideFindExposed = false;
+        this.tideFindMesh.visible = false;
+        this.tideCombInteractable.radius = 0;
+      }
+    }
+    this.tidePullbackCurrent += (this.tidePullbackTarget - this.tidePullbackCurrent) * Math.min(1, dt * 1.6);
+
     this.skyMaterial.uniforms.uTime.value = elapsed;
     this.oceanMaterial.uniforms.uTime.value = elapsed;
+    this.oceanMaterial.uniforms.uTidePullback.value = this.tidePullbackCurrent;
     this.sandMaterial.uniforms.uTime.value = elapsed;
+
+    // Gentle pulse on exposed low-tide beachcombing find
+    if (this.tideFindMesh.visible) {
+      this.tideFindMesh.rotation.y = elapsed * 1.4;
+      this.tideFindMesh.position.y = this.tideFindPos.y + Math.sin(elapsed * 3.0) * 0.025;
+    }
+
+    // Re-center wet-sand writing patch gently when player walks far away along the infinite shore
+    if (Math.abs(playerPos.x - this.writeCenterX) > 3.6 && this.writeStrokeLength === 0) {
+      this.writeCenterX = playerPos.x;
+      this.sandWritingMesh.position.x = this.writeCenterX;
+    }
+
+    // When the ocean swash washes high up the beach, gently fade away traced wet-sand letters!
+    const localTide = Math.sin(elapsed * 0.72 + Math.sin(this.writeCenterX * 0.04) * 0.8);
+    if (this.writeStrokeLength > 0 && this.tidePullbackCurrent < 0.25 && localTide > 0.78) {
+      // Softly erase traced sand writing as the foam sweeps over it
+      this.writeCtx.globalCompositeOperation = 'destination-out';
+      this.writeCtx.fillStyle = `rgba(0, 0, 0, ${Math.min(0.22, dt * 1.6)})`;
+      this.writeCtx.fillRect(0, 0, this.writeCanvas.width, this.writeCanvas.height);
+      this.writeCtx.globalCompositeOperation = 'source-over';
+      this.writeTexture.needsUpdate = true;
+
+      if (this.writePendingWash) {
+        this.writePendingWash = false;
+        this.callbacks.onSandWritingWashedAway();
+      }
+      this.writeStrokeLength = Math.max(0, this.writeStrokeLength - dt * 1.1);
+    }
 
     // Seamlessly follow player X along the infinite shoreline!
     this.skyMesh.position.set(playerPos.x, 0, playerPos.z);
@@ -606,24 +759,27 @@ export class SunsetBeachScene implements LiminalScene {
         chunk.group.position.x = chunk.chunkIndex * this.chunkWidth;
       }
 
-      // Gentle sea-breeze sway on coastal dune grass & glint pulse on washed-up curiosities
+      // Gentle sea-breeze sway on coastal dune grass & rolling surf bob on washed-up sea-glass bottle
       for (const g of chunk.grassMeshes) {
         g.mesh.rotation.z = Math.sin(elapsed * 1.5 + g.phase) * 0.14;
       }
-      chunk.relicMesh.rotation.y = elapsed * 0.9 + i;
-      chunk.relicMesh.position.y =
-        this.getSandHeight(chunk.group.position.x + chunk.relicLocalX, 2.35) +
-        0.11 +
-        Math.sin(elapsed * 2.2 + i) * 0.025;
+      chunk.bottleGroup.rotation.x = Math.sin(elapsed * 1.1 + i) * 0.16;
+      chunk.bottleGroup.position.z = 2.05 + Math.sin(elapsed * 0.72 + i) * 0.25;
+      chunk.bottleGroup.position.y =
+        this.getSandHeight(chunk.group.position.x + chunk.bottleLocalX, chunk.bottleGroup.position.z) + 0.08;
     }
 
-    // Snap dynamic driftwood & washed-up relic interactables to the center chunk nearest the player
+    // Snap dynamic driftwood & sea-glass bottle interactables to the center chunk nearest the player
     const midChunk = this.chunks[1];
     const dwX = midChunk.group.position.x + midChunk.driftwoodLocalX;
     this.driftwoodWorldPos.set(dwX, this.getSandHeight(dwX, 4.9) + 0.3, 4.9);
 
-    const rlX = midChunk.group.position.x + midChunk.relicLocalX;
-    this.relicWorldPos.set(rlX, this.getSandHeight(rlX, 2.35) + 0.25, 2.35);
+    const btX = midChunk.group.position.x + midChunk.bottleLocalX;
+    this.bottleWorldPos.set(
+      btX,
+      this.getSandHeight(btX, midChunk.bottleGroup.position.z) + 0.25,
+      midChunk.bottleGroup.position.z
+    );
 
     // Optional coastal dusk rainfall
     this.rainMaterial.opacity = this.rainCurrent * 0.34;
@@ -655,6 +811,7 @@ export class SunsetBeachScene implements LiminalScene {
 
   public dispose(): void {
     this.textures.dispose();
+    this.writeTexture.dispose();
     this.skyMaterial.dispose();
     this.oceanMaterial.dispose();
     this.sandMaterial.dispose();
@@ -719,13 +876,31 @@ export class SunsetBeachScene implements LiminalScene {
     pennant.position.set(markerX + 0.32, this.getSandHeight(markerX, markerZ) + 2.05, markerZ);
     group.add(pennant);
 
-    // 4. Glinting washed-up liminal curiosity resting in the wet sand
-    const relicLocalX = -4.2;
-    const relicMat = new THREE.MeshBasicMaterial({ color: 0xffd28a });
-    const relicMesh = new THREE.Mesh(new THREE.OctahedronGeometry(0.11, 0), relicMat);
-    relicMesh.scale.set(1.2, 0.65, 1.6);
-    relicMesh.position.set(relicLocalX, this.getSandHeight(relicLocalX, 2.35) + 0.11, 2.35);
-    group.add(relicMesh);
+    // 4. Sea-Glass Bottle with tiny cork & folded note rolling gently in the shallow surf!
+    const bottleLocalX = -4.2;
+    const bottleGroup = new THREE.Group();
+    const glassMat = new THREE.MeshBasicMaterial({
+      color: 0x6ec9b3,
+      transparent: true,
+      opacity: 0.78,
+    });
+    const corkMat = applyPS1VertexSnap(new THREE.MeshLambertMaterial({ color: 0x99734c }));
+    const noteMat = new THREE.MeshBasicMaterial({ color: 0xf4ead2 });
+
+    const bBody = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.08, 0.28, 7), glassMat);
+    bBody.rotation.z = Math.PI / 2;
+    const bNeck = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.048, 0.11, 6), glassMat);
+    bNeck.rotation.z = Math.PI / 2;
+    bNeck.position.x = 0.17;
+    const bCork = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.026, 0.05, 6), corkMat);
+    bCork.rotation.z = Math.PI / 2;
+    bCork.position.x = 0.23;
+    const bPaper = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.026, 0.17, 5), noteMat);
+    bPaper.rotation.z = Math.PI / 2;
+    bottleGroup.add(bBody, bNeck, bCork, bPaper);
+    bottleGroup.rotation.y = 0.45;
+    bottleGroup.position.set(bottleLocalX, this.getSandHeight(bottleLocalX, 2.05) + 0.08, 2.05);
+    group.add(bottleGroup);
 
     // 5. Swaying coastal sea-oats / beach grass clusters along the upper dunes
     const grassMeshes: { mesh: THREE.Object3D; phase: number }[] = [];
@@ -750,8 +925,8 @@ export class SunsetBeachScene implements LiminalScene {
       group,
       chunkIndex,
       driftwoodLocalX,
-      relicLocalX,
-      relicMesh,
+      bottleLocalX,
+      bottleGroup,
       grassMeshes,
     };
   }

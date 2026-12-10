@@ -58,8 +58,11 @@ export interface SnowStationCallbacks {
   onExitTrain: (platformPos: THREE.Vector3, facingYaw: number) => void;
   onNeedTicket: () => void;
   onRequestTrainStop: () => void;
-  onRingStationBell: (summoned: boolean) => void;
-  onAnswerPayphone: () => void;
+  onRingStationBell: (summoned: boolean, unlockedSecondCall: boolean) => void;
+  onPayphoneAutoRing: () => void;
+  onAnswerPayphone: (stage: 'first' | 'second' | 'ambient') => void;
+  onCollectTrainKeepsake: (id: 'station-ticket-stub' | 'station-spectacles' | 'station-final-note') => void;
+  onWindowFrostCleared: () => void;
   onTrainHorn: (distant: boolean) => void;
   onTrainBrake: () => void;
   onTrainMotionAudio: (speedRatio: number, aboard: boolean) => void;
@@ -101,7 +104,34 @@ export class SnowStationScene implements LiminalScene {
   private readonly stationLampLights: THREE.PointLight[] = [];
   private readonly crossingLights: THREE.MeshBasicMaterial[] = [];
   private readonly ticketMesh: THREE.Mesh;
+  private readonly payphoneBoothLight: THREE.PointLight;
+  private readonly payphoneGlowMat: THREE.MeshBasicMaterial;
+  private readonly trainStubMesh: THREE.Group;
+  private readonly trainSpectaclesMesh: THREE.Group;
+  private readonly trainFinalNoteMesh: THREE.Group;
+  private readonly zenEchoLanterns: THREE.Group[] = [];
   private readonly ridingProps: SceneryProp[] = [];
+
+  // Interactive frosted train window pane (wipe clear tracks while riding!)
+  public readonly foggedWindowMesh: THREE.Mesh;
+  private readonly frostCanvas: HTMLCanvasElement;
+  private readonly frostCtx: CanvasRenderingContext2D;
+  private readonly frostTexture: THREE.CanvasTexture;
+  private frostClearedSteps = 0;
+  private frostAwardedThisRide = false;
+  private frostRefogTimer = 0;
+
+  // Story progression flags (synced from MemoryStore)
+  private hasVoicemail1 = false;
+  private hasVoicemail2 = false;
+  private hasTicketStub = false;
+  private hasSpectacles = false;
+  private hasFrostedGlass = false;
+  private hasFinalNote = false;
+  private bellRung = false;
+  private rodeTrainOnce = false;
+  private payphoneRingTimer = 9.0;
+  private payphoneRingPulse = 0;
 
   // Persistent fresh snow bootprints ring buffer
   private readonly footprints: THREE.Mesh[] = [];
@@ -134,6 +164,9 @@ export class SnowStationScene implements LiminalScene {
   private readonly ticketInteractable: InteractableTarget;
   private readonly boardInteractable: InteractableTarget;
   private readonly coachDoorInteractable: InteractableTarget;
+  private readonly trainStubInteractable: InteractableTarget;
+  private readonly trainSpectaclesInteractable: InteractableTarget;
+  private readonly trainFinalNoteInteractable: InteractableTarget;
 
   private readonly spatialAnchors: SpatialAnchors = {
     lake: new THREE.Vector3(0, 1.2, -4.2),
@@ -179,12 +212,27 @@ export class SnowStationScene implements LiminalScene {
     // 4. Snowbound timber station platform, waiting shelter, lamps, payphone, bell & ticket
     const stationRefs = this.buildStationPlatform();
     this.ticketMesh = stationRefs.ticketMesh;
+    this.payphoneBoothLight = stationRefs.payphoneBoothLight;
+    this.payphoneGlowMat = stationRefs.payphoneGlowMat;
     this.stationGroup.add(this.footprintGroup);
     this.scene.add(this.stationGroup);
 
-    // 5. Build 3-car vintage PS1 passenger train with hollow walkable center coach
+    // 5. Build 3-car vintage PS1 passenger train with hollow walkable center coach + frosted window
+    this.frostCanvas = document.createElement('canvas');
+    this.frostCanvas.width = 256;
+    this.frostCanvas.height = 128;
+    this.frostCtx = this.frostCanvas.getContext('2d')!;
+    this.frostTexture = new THREE.CanvasTexture(this.frostCanvas);
+    this.frostTexture.magFilter = THREE.NearestFilter;
+    this.frostTexture.minFilter = THREE.NearestFilter;
+    this.fillWindowFrost(1.0);
+
     const trainRefs = this.buildVintageTrain();
     this.trainDoorMesh = trainRefs.doorMesh;
+    this.foggedWindowMesh = trainRefs.foggedWindowMesh;
+    this.trainStubMesh = trainRefs.stubMesh;
+    this.trainSpectaclesMesh = trainRefs.spectaclesMesh;
+    this.trainFinalNoteMesh = trainRefs.finalNoteMesh;
     this.trainGroup.position.set(this.trainWorldX, 0, -4.2);
     this.scene.add(this.trainGroup);
 
@@ -252,10 +300,55 @@ export class SnowStationScene implements LiminalScene {
       onInteract: () => this.handleCoachDoorInteract(),
     };
 
+    this.trainStubInteractable = {
+      id: 'train-keepsake-stub',
+      label: '[E] Pick up punched ticket stub',
+      sublabel: 'Resting on the south-east window table',
+      position: new THREE.Vector3(4.2, 1.44, -3.15),
+      radius: 0,
+      onInteract: () => {
+        if (!this.aboardTrain || this.hasTicketStub) return;
+        this.hasTicketStub = true;
+        this.refreshTrainKeepsakeInteractables();
+        callbacks.onCollectTrainKeepsake('station-ticket-stub');
+      },
+    };
+
+    this.trainSpectaclesInteractable = {
+      id: 'train-keepsake-spectacles',
+      label: '[E] Pick up folded spectacles',
+      sublabel: 'Left neatly on the north-west window table',
+      position: new THREE.Vector3(-4.2, 1.44, -5.25),
+      radius: 0,
+      onInteract: () => {
+        if (!this.aboardTrain || this.hasSpectacles) return;
+        this.hasSpectacles = true;
+        this.refreshTrainKeepsakeInteractables();
+        callbacks.onCollectTrainKeepsake('station-spectacles');
+      },
+    };
+
+    this.trainFinalNoteInteractable = {
+      id: 'train-keepsake-final',
+      label: '[E] Read folded note on the train table',
+      sublabel: 'Warm paper waiting beneath the amber lamp',
+      position: new THREE.Vector3(4.2, 1.44, -5.25),
+      radius: 0,
+      onInteract: () => {
+        if (!this.aboardTrain) return;
+        this.hasFinalNote = true;
+        this.refreshTrainKeepsakeInteractables();
+        callbacks.onCollectTrainKeepsake('station-final-note');
+      },
+    };
+
     this.interactables.push(
       this.ticketInteractable,
       this.boardInteractable,
       this.coachDoorInteractable,
+      this.trainStubInteractable,
+      this.trainSpectaclesInteractable,
+      this.trainFinalNoteInteractable,
       {
         id: 'snow-bench',
         label: '[E] Sit on frosted station bench',
@@ -277,7 +370,12 @@ export class SnowStationScene implements LiminalScene {
           if (summoned) {
             this.startTrainApproach();
           }
-          callbacks.onRingStationBell(summoned);
+          const newlyUnlockedCall = !this.bellRung && this.hasVoicemail1 && !this.hasVoicemail2;
+          this.bellRung = true;
+          if (newlyUnlockedCall) {
+            this.payphoneRingTimer = 2.8;
+          }
+          callbacks.onRingStationBell(summoned, newlyUnlockedCall);
         },
       },
       {
@@ -286,7 +384,18 @@ export class SnowStationScene implements LiminalScene {
         sublabel: 'Frost-rimmed booth at the edge of the platform',
         position: new THREE.Vector3(-7.4, 1.65, 1.45),
         radius: 2.2,
-        onInteract: callbacks.onAnswerPayphone,
+        onInteract: () => {
+          this.payphoneRingPulse = 0;
+          if (!this.hasVoicemail1) {
+            this.hasVoicemail1 = true;
+            callbacks.onAnswerPayphone('first');
+          } else if (!this.hasVoicemail2 && (this.bellRung || this.rodeTrainOnce)) {
+            this.hasVoicemail2 = true;
+            callbacks.onAnswerPayphone('second');
+          } else {
+            callbacks.onAnswerPayphone('ambient');
+          }
+        },
       },
       {
         id: 'train-seat-north',
@@ -366,8 +475,98 @@ export class SnowStationScene implements LiminalScene {
     this.blizzardTarget = enabled ? 1 : 0;
   }
 
-  public applyWorldShift(_shift: WorldShiftState): void {
-    // Independent winter atmosphere
+  public applyWorldShift(shift: WorldShiftState): void {
+    // Cross-scene echo: lighting stone Toro lanterns in the Zen Garden causes warm amber lanterns
+    // to glow among the dark snowy pines outside the midnight train windows!
+    for (let i = 0; i < this.zenEchoLanterns.length; i++) {
+      this.zenEchoLanterns[i].visible = shift.litZenLanternCount > i;
+    }
+  }
+
+  public syncStoryState(discoveredIds: ReadonlySet<string>): void {
+    this.hasVoicemail1 = discoveredIds.has('station-voicemail-1');
+    this.hasVoicemail2 = discoveredIds.has('station-voicemail-2');
+    this.hasTicketStub = discoveredIds.has('station-ticket-stub');
+    this.hasSpectacles = discoveredIds.has('station-spectacles');
+    this.hasFrostedGlass = discoveredIds.has('station-frosted-glass');
+    this.hasFinalNote = discoveredIds.has('station-final-note');
+    this.refreshTrainKeepsakeInteractables();
+  }
+
+  private isFinalNoteReady(): boolean {
+    return (
+      !this.hasFinalNote &&
+      this.hasVoicemail1 &&
+      this.hasVoicemail2 &&
+      this.hasTicketStub &&
+      this.hasSpectacles &&
+      this.hasFrostedGlass
+    );
+  }
+
+  private refreshTrainKeepsakeInteractables(): void {
+    const showStub = !this.hasTicketStub;
+    const showSpec = !this.hasSpectacles;
+    const showFinal = this.isFinalNoteReady();
+
+    this.trainStubMesh.visible = showStub;
+    this.trainSpectaclesMesh.visible = showSpec;
+    this.trainFinalNoteMesh.visible = showFinal;
+
+    this.trainStubInteractable.radius = this.aboardTrain && showStub ? 2.4 : 0;
+    this.trainSpectaclesInteractable.radius = this.aboardTrain && showSpec ? 2.4 : 0;
+    this.trainFinalNoteInteractable.radius = this.aboardTrain && showFinal ? 2.6 : 0;
+  }
+
+  /**
+   * Wipes a clear warm finger track through the condensation on the north coach window.
+   */
+  public wipeWindowFrost(worldHit: THREE.Vector3): void {
+    if (!this.aboardTrain) return;
+    const local = this.foggedWindowMesh.worldToLocal(worldHit.clone());
+    const w = 1.68;
+    const h = 1.12;
+    const u = (local.x / w + 0.5) * this.frostCanvas.width;
+    const v = (0.5 - local.y / h) * this.frostCanvas.height;
+
+    const ctx = this.frostCtx;
+    ctx.save();
+    ctx.globalCompositeOperation = 'destination-out';
+    const grad = ctx.createRadialGradient(u, v, 3, u, v, 15);
+    grad.addColorStop(0, 'rgba(0, 0, 0, 0.92)');
+    grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(u, v, 15, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    this.frostTexture.needsUpdate = true;
+    this.frostClearedSteps += 1;
+
+    if (!this.frostAwardedThisRide && this.frostClearedSteps >= 16) {
+      this.frostAwardedThisRide = true;
+      this.hasFrostedGlass = true;
+      this.refreshTrainKeepsakeInteractables();
+      this.callbacks.onWindowFrostCleared();
+    }
+  }
+
+  private fillWindowFrost(alpha: number): void {
+    const ctx = this.frostCtx;
+    ctx.save();
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.fillStyle = `rgba(196, 218, 240, ${alpha * 0.72})`;
+    ctx.fillRect(0, 0, this.frostCanvas.width, this.frostCanvas.height);
+    // Subtle crystalline frost border stipple
+    ctx.fillStyle = `rgba(225, 238, 250, ${alpha * 0.25})`;
+    for (let i = 0; i < 42; i++) {
+      const fx = ((i * 53) % 248) + 4;
+      const fy = ((i * 37) % 120) + 4;
+      ctx.fillRect(fx, fy, 4, 2);
+    }
+    ctx.restore();
+    this.frostTexture.needsUpdate = true;
   }
 
   /**
@@ -483,10 +682,48 @@ export class SnowStationScene implements LiminalScene {
       this.crossingLights[i].color.setHex(lit ? 0xff4528 : 0x3b120c);
     }
 
-    // Gentle glint hover on collectible frosted train ticket
+    // Gentle glint hover on collectible frosted train ticket & aboard train keepsakes
     if (this.ticketMesh.visible) {
       this.ticketMesh.rotation.y = elapsed * 0.9;
       this.ticketMesh.position.y = 1.38 + Math.sin(elapsed * 2.5) * 0.02;
+    }
+    if (this.trainStubMesh.visible) {
+      this.trainStubMesh.rotation.y = elapsed * 0.8;
+    }
+    if (this.trainSpectaclesMesh.visible) {
+      this.trainSpectaclesMesh.rotation.y = elapsed * 0.7 + 1.0;
+    }
+    if (this.trainFinalNoteMesh.visible) {
+      this.trainFinalNoteMesh.position.y = 1.42 + Math.sin(elapsed * 2.4) * 0.02;
+    }
+
+    // Quiet-moment payphone ringing when an undiscovered voicemail is waiting on the platform
+    const hasPendingCall = !this.hasVoicemail1 || (!this.hasVoicemail2 && (this.bellRung || this.rodeTrainOnce));
+    if (!this.aboardTrain && hasPendingCall) {
+      this.payphoneRingTimer -= dt;
+      if (this.payphoneRingTimer <= 0) {
+        this.payphoneRingTimer = 22.0;
+        this.payphoneRingPulse = 3.2;
+        this.callbacks.onPayphoneAutoRing();
+      }
+    }
+    if (this.payphoneRingPulse > 0) {
+      this.payphoneRingPulse = Math.max(0, this.payphoneRingPulse - dt);
+      const blink = 0.5 + 0.5 * Math.sin(elapsed * 14.0);
+      this.payphoneBoothLight.intensity = 1.6 + blink * 2.8;
+      this.payphoneGlowMat.color.setHex(blink > 0.5 ? 0xffd288 : 0x9ec4d8);
+    } else {
+      this.payphoneBoothLight.intensity = 1.6;
+      this.payphoneGlowMat.color.setHex(0x9ec4d8);
+    }
+
+    // Gently re-fog the cleared train window over time while riding through the winter dark
+    if (this.aboardTrain && this.frostClearedSteps > 0) {
+      this.frostRefogTimer += dt;
+      if (this.frostRefogTimer >= 1.2) {
+        this.frostRefogTimer = 0;
+        this.fillWindowFrost(0.06);
+      }
     }
 
     // 2. Step the Live Midnight Train State Machine
@@ -559,6 +796,7 @@ export class SnowStationScene implements LiminalScene {
 
   public dispose(): void {
     this.textures.dispose();
+    this.frostTexture.dispose();
     this.snowMaterial.dispose();
   }
 
@@ -581,9 +819,12 @@ export class SnowStationScene implements LiminalScene {
     }
 
     this.aboardTrain = true;
+    this.rodeTrainOnce = true;
+    this.frostAwardedThisRide = this.hasFrostedGlass;
     this.boardInteractable.radius = 0;
     this.coachDoorInteractable.radius = 2.6;
     this.coachDoorInteractable.label = '[E] Pull stop cord — Return to Stillwater Station';
+    this.refreshTrainKeepsakeInteractables();
 
     // Keep train centered at x = 0 while riding; begin pulling away smoothly after a 2s beat!
     this.trainGroup.position.x = 0;
@@ -609,6 +850,10 @@ export class SnowStationScene implements LiminalScene {
       this.coachDoorInteractable.radius = 0;
       this.boardInteractable.radius = 2.7;
       this.updateBoardPrompt();
+      this.refreshTrainKeepsakeInteractables();
+      if (this.hasVoicemail1 && !this.hasVoicemail2) {
+        this.payphoneRingTimer = 3.5;
+      }
       this.stateTimer = 0; // Fresh dwell time so you can watch it pull away or re-board
       this.callbacks.onExitTrain(new THREE.Vector3(0, 0.62, -1.65), 0);
       return;
@@ -805,7 +1050,11 @@ export class SnowStationScene implements LiminalScene {
     }
   }
 
-  private buildStationPlatform(): { ticketMesh: THREE.Mesh } {
+  private buildStationPlatform(): {
+    ticketMesh: THREE.Mesh;
+    payphoneBoothLight: THREE.PointLight;
+    payphoneGlowMat: THREE.MeshBasicMaterial;
+  } {
     const timberMat = applyPS1VertexSnap(
       new THREE.MeshLambertMaterial({ map: this.textures.dockWood, color: 0x8f857d })
     );
@@ -926,17 +1175,19 @@ export class SnowStationScene implements LiminalScene {
     boothGroup.position.set(-7.4, 0.62, 1.45);
     const boothBox = new THREE.Mesh(new THREE.BoxGeometry(1.05, 2.25, 1.05), metalMat);
     boothBox.position.y = 1.12;
-    const boothGlow = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.74, 1.35),
-      new THREE.MeshBasicMaterial({ color: 0x9ec4d8, transparent: true, opacity: 0.45 })
-    );
+    const payphoneGlowMat = new THREE.MeshBasicMaterial({
+      color: 0x9ec4d8,
+      transparent: true,
+      opacity: 0.45,
+    });
+    const boothGlow = new THREE.Mesh(new THREE.PlaneGeometry(0.74, 1.35), payphoneGlowMat);
     boothGlow.position.set(0, 1.3, -0.54);
     boothGlow.rotation.y = Math.PI;
     const boothSnow = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.12, 1.12), snowCapMat);
     boothSnow.position.y = 2.3;
-    const boothLight = new THREE.PointLight(0x88b8d6, 1.6, 5.5, 1.8);
-    boothLight.position.set(0, 1.8, -0.4);
-    boothGroup.add(boothBox, boothGlow, boothSnow, boothLight);
+    const payphoneBoothLight = new THREE.PointLight(0x88b8d6, 1.6, 5.5, 1.8);
+    payphoneBoothLight.position.set(0, 1.8, -0.4);
+    boothGroup.add(boothBox, boothGlow, boothSnow, payphoneBoothLight);
     this.stationGroup.add(boothGroup);
 
     // ---- Snow-Laden Pines framing the station clearing ----
@@ -951,10 +1202,16 @@ export class SnowStationScene implements LiminalScene {
       this.stationGroup.add(tree);
     }
 
-    return { ticketMesh };
+    return { ticketMesh, payphoneBoothLight, payphoneGlowMat };
   }
 
-  private buildVintageTrain(): { doorMesh: THREE.Mesh } {
+  private buildVintageTrain(): {
+    doorMesh: THREE.Mesh;
+    foggedWindowMesh: THREE.Mesh;
+    stubMesh: THREE.Group;
+    spectaclesMesh: THREE.Group;
+    finalNoteMesh: THREE.Group;
+  } {
     const hullMat = applyPS1VertexSnap(
       new THREE.MeshLambertMaterial({ color: 0x263532 }) // Deep vintage midnight-pine steel coach
     );
@@ -1080,6 +1337,50 @@ export class SnowStationScene implements LiminalScene {
       }
     }
 
+    // Interactive Frosted Condensation Pane on the center-north panoramic window (wipe clear tracks!)
+    const foggedWindowMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.68, 1.12),
+      new THREE.MeshBasicMaterial({
+        map: this.frostTexture,
+        transparent: true,
+        depthWrite: false,
+      })
+    );
+    foggedWindowMesh.position.set(0.95, 2.08, -1.32);
+    coach.add(foggedWindowMesh);
+
+    // Keepsake props resting on the wooden window tables inside the coach
+    const stubMesh = new THREE.Group();
+    const stubCard = new THREE.Mesh(
+      new THREE.BoxGeometry(0.18, 0.014, 0.09),
+      new THREE.MeshBasicMaterial({ color: 0xffe4aa })
+    );
+    stubMesh.add(stubCard);
+    stubMesh.position.set(4.2, 1.4, 1.05);
+    coach.add(stubMesh);
+
+    const spectaclesMesh = new THREE.Group();
+    const rimMat = new THREE.MeshBasicMaterial({ color: 0xd8b878 });
+    const lensL = new THREE.Mesh(new THREE.TorusGeometry(0.045, 0.008, 4, 8), rimMat);
+    lensL.rotation.x = Math.PI / 2;
+    lensL.position.x = -0.055;
+    const lensR = new THREE.Mesh(new THREE.TorusGeometry(0.045, 0.008, 4, 8), rimMat);
+    lensR.rotation.x = Math.PI / 2;
+    lensR.position.x = 0.055;
+    spectaclesMesh.add(lensL, lensR);
+    spectaclesMesh.position.set(-4.2, 1.4, -1.05);
+    coach.add(spectaclesMesh);
+
+    const finalNoteMesh = new THREE.Group();
+    const noteCard = new THREE.Mesh(
+      new THREE.BoxGeometry(0.24, 0.02, 0.18),
+      new THREE.MeshBasicMaterial({ color: 0xfff0c4 })
+    );
+    finalNoteMesh.add(noteCard);
+    finalNoteMesh.position.set(4.2, 1.41, -1.05);
+    finalNoteMesh.visible = false;
+    coach.add(finalNoteMesh);
+
     // 3 Warm overhead brass globe lights illuminating the cozy interior
     for (const lx of [-4.0, 0, 4.0]) {
       const globe = new THREE.Mesh(new THREE.SphereGeometry(0.14, 7, 6), bulbMat);
@@ -1140,7 +1441,7 @@ export class SnowStationScene implements LiminalScene {
     rearCar.add(rearBody, rearRoof);
     this.trainGroup.add(rearCar);
 
-    return { doorMesh };
+    return { doorMesh, foggedWindowMesh, stubMesh, spectaclesMesh, finalNoteMesh };
   }
 
   private buildRidingScenery(): void {
@@ -1192,6 +1493,31 @@ export class SnowStationScene implements LiminalScene {
       crossing.position.set(cx, 0, -7.8);
       this.ridingSceneryGroup.add(crossing);
       this.ridingProps.push({ obj: crossing, baseX: cx, side: 'north' });
+    }
+
+    // Cross-Scene Echo: Carved stone Toro lanterns glowing out among the snowy pines when lit in the Zen Garden!
+    const stoneMat = applyPS1VertexSnap(
+      new THREE.MeshLambertMaterial({ color: 0x626b74, flatShading: true })
+    );
+    const lanternGlowMat = new THREE.MeshBasicMaterial({ color: 0xffd07a });
+    for (const lx of [-18, 42]) {
+      const lantern = new THREE.Group();
+      const base = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.44, 0.25, 6), stoneMat);
+      base.position.y = 0.12;
+      const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.2, 1.0, 6), stoneMat);
+      shaft.position.y = 0.75;
+      const firebox = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.38, 0.38), lanternGlowMat);
+      firebox.position.y = 1.45;
+      const cap = new THREE.Mesh(new THREE.ConeGeometry(0.62, 0.4, 6), stoneMat);
+      cap.position.y = 1.85;
+      const glow = new THREE.PointLight(0xffa848, 5.2, 16, 1.4);
+      glow.position.y = 1.45;
+      lantern.add(base, shaft, firebox, cap, glow);
+      lantern.position.set(lx, 0, -10.8);
+      lantern.visible = false;
+      this.ridingSceneryGroup.add(lantern);
+      this.zenEchoLanterns.push(lantern);
+      this.ridingProps.push({ obj: lantern, baseX: lx, side: 'north' });
     }
   }
 

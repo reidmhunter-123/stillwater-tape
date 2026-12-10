@@ -46,6 +46,29 @@ export interface ZenGardenCallbacks {
   onInteractBambooFountain: () => void;
   onInteractResetSand: () => void;
   onAutoBambooKnock: () => void;
+  onReadSketchPad: (sketchIndex: number) => void;
+  onLightStoneLantern: (side: 'west' | 'east') => void;
+  onPatternSurfaced: (patternId: 'waves' | 'circle' | 'sweep') => void;
+  onCollectBuriedKeepsake: (patternId: 'waves' | 'circle' | 'sweep') => void;
+  onInspectCedarGate: (bothLanternsLit: boolean) => void;
+}
+
+interface StoneLanternRef {
+  side: 'west' | 'east';
+  light: THREE.PointLight;
+  fireboxMat: THREE.MeshBasicMaterial;
+  interactable: InteractableTarget;
+  lit: boolean;
+}
+
+interface BuriedSpotRef {
+  patternId: 'waves' | 'circle' | 'sweep';
+  keepsakeId: string;
+  mesh: THREE.Group;
+  baseY: number;
+  interactable: InteractableTarget;
+  surfaced: boolean;
+  collected: boolean;
 }
 
 interface BoulderCollider {
@@ -81,13 +104,23 @@ export class ZenGardenScene implements LiminalScene {
   private readonly sandTexture: THREE.CanvasTexture;
   public readonly sandMesh: THREE.Mesh;
 
-  // Dynamic atmospheric props
-  private readonly lanternLights: THREE.PointLight[] = [];
+  // Dynamic atmospheric props & Zen story elements
+  private readonly stoneLanterns: StoneLanternRef[] = [];
+  private readonly buriedSpots: BuriedSpotRef[] = [];
+  private readonly gatePaperMesh: THREE.Mesh;
+  private readonly gatePaperMat: THREE.MeshBasicMaterial;
   private readonly bambooStalks: { mesh: THREE.Object3D; phase: number; amp: number }[] = [];
   private readonly windChimeGroup: THREE.Group;
   private readonly shishiPivot: THREE.Group;
   private shishiCycle = 0;
   private shishiKnocked = false;
+  private sketchIndex = 0;
+
+  // Forgiving rake-pattern progress trackers
+  private horizontalCenterMeters = 0;
+  private circleSectorMask = 0;
+  private quadrantMeters = [0, 0, 0, 0]; // NW, NE, SW, SE
+  private totalFreshRakeMeters = 0;
 
   // Optional rain streaks
   private readonly rainLines: THREE.LineSegments;
@@ -193,15 +226,23 @@ export class ZenGardenScene implements LiminalScene {
     outerGround.position.y = -0.35;
     this.scene.add(outerGround);
 
-    // 4. Courtyard Architecture: Timber Edging, Elevated Veranda (Engawa), Walls & Gate
-    this.windChimeGroup = this.buildVerandaAndWalls();
+    // 4. Courtyard Architecture: Timber Edging, Elevated Veranda (Engawa), Walls, Sketch Pad & Gate
+    const verandaRefs = this.buildVerandaAndWalls();
+    this.windChimeGroup = verandaRefs.chimeGroup;
+    this.gatePaperMesh = verandaRefs.gatePaperMesh;
+    this.gatePaperMat = verandaRefs.gatePaperMat;
 
     // 5. Three Sculptural Mossy Boulder Clusters in the Sand
     this.buildBoulderIslands();
 
-    // 6. Two Flickering Carved Stone Toro Lanterns
-    this.buildStoneLantern(-4.7, -4.1);
-    this.buildStoneLantern(4.7, -3.7);
+    // 6. Two Carved Stone Toro Lanterns (start unlit — lighting them warms the courtyard and echoes elsewhere!)
+    this.buildStoneLantern('west', -4.7, -4.1);
+    this.buildStoneLantern('east', 4.7, -3.7);
+
+    // 6b. Three buried keepsake markers that surface out of the raked gravel when patterns are traced
+    this.buildBuriedKeepsakeSpot('waves', 'garden-sketch-waves', 0.0, 1.45, 0xe8d9b8);
+    this.buildBuriedKeepsakeSpot('circle', 'garden-maple-leaf', -2.35, 0.55, 0xb84a32);
+    this.buildBuriedKeepsakeSpot('sweep', 'garden-wristband', 2.25, -1.6, 0xd8e0e8);
 
     // 7. Bamboo Water Basin (Shishi-odoshi) in the quiet west corner
     this.shishiPivot = this.buildBambooFountain(-5.55, 2.5);
@@ -271,6 +312,28 @@ export class ZenGardenScene implements LiminalScene {
           this.resetSandPattern();
           callbacks.onInteractResetSand();
         },
+      },
+      {
+        id: 'zen-sketch-pad',
+        label: '[E] Read rake-pattern sketch',
+        sublabel: 'Weathered sketchbook left on the veranda',
+        position: new THREE.Vector3(2.05, 0.9, 5.45),
+        radius: 2.2,
+        onInteract: () => {
+          callbacks.onReadSketchPad(this.sketchIndex);
+          this.sketchIndex = (this.sketchIndex + 1) % 3;
+        },
+      },
+      {
+        id: 'zen-cedar-gate',
+        label: '[E] Inspect folded paper at cedar gate',
+        sublabel: 'Tucked beside the north courtyard latch',
+        position: new THREE.Vector3(0, 1.35, -5.65),
+        radius: 2.5,
+        onInteract: () => {
+          const bothLit = this.stoneLanterns.every((l) => l.lit);
+          callbacks.onInspectCedarGate(bothLit);
+        },
       }
     );
   }
@@ -309,7 +372,43 @@ export class ZenGardenScene implements LiminalScene {
   }
 
   public applyWorldShift(_shift: WorldShiftState): void {
-    // Future Zen Garden subtle shifts
+    // Handled via syncStoryState
+  }
+
+  /**
+   * Synchronizes lit stone Toro lanterns and already-discovered buried keepsakes with persistent save state.
+   */
+  public syncStoryState(state: {
+    westLanternLit: boolean;
+    eastLanternLit: boolean;
+    discoveredIds: ReadonlySet<string>;
+  }): void {
+    for (const lantern of this.stoneLanterns) {
+      const shouldBeLit = lantern.side === 'west' ? state.westLanternLit : state.eastLanternLit;
+      lantern.lit = shouldBeLit;
+      lantern.fireboxMat.color.setHex(shouldBeLit ? 0xffcf7e : 0x2a313b);
+      if (!shouldBeLit) {
+        lantern.light.intensity = 0;
+      }
+      lantern.interactable.label = shouldBeLit
+        ? `[E] Warm hands by ${lantern.side} stone lantern`
+        : `[E] Light ${lantern.side} stone lantern`;
+    }
+
+    const bothLit = state.westLanternLit && state.eastLanternLit;
+    const hasGateMap = state.discoveredIds.has('garden-route-map');
+    this.gatePaperMesh.visible = !hasGateMap;
+    this.gatePaperMat.color.setHex(bothLit ? 0xffe4aa : 0x768290);
+
+    for (const spot of this.buriedSpots) {
+      const done = state.discoveredIds.has(spot.keepsakeId);
+      spot.collected = done;
+      if (done) {
+        spot.surfaced = false;
+        spot.mesh.visible = false;
+        spot.interactable.radius = 0;
+      }
+    }
   }
 
   public getDriftWaypoints(): DriftWaypoint[] {
@@ -404,7 +503,67 @@ export class ZenGardenScene implements LiminalScene {
     if (maxPx >= minPx && maxPy >= minPy) {
       this.redrawSandRegion(minPx - 2, minPy - 2, maxPx + 2, maxPy + 2);
     }
+
+    if (!smoothMode) {
+      this.recordRakePatternProgress(x0, z0, x1, z1, dist);
+    }
     return dist;
+  }
+
+  private recordRakePatternProgress(
+    x0: number,
+    z0: number,
+    x1: number,
+    z1: number,
+    dist: number
+  ): void {
+    const mx = (x0 + x1) * 0.5;
+    const mz = (z0 + z1) * 0.5;
+    const adx = Math.abs(x1 - x0);
+    const adz = Math.abs(z1 - z0);
+    this.totalFreshRakeMeters += dist;
+
+    // Pattern 1: Calm horizontal wave strokes across the center gravel
+    if (adx > adz * 1.15 && Math.abs(mx) < 4.6 && mz > -3.0 && mz < 3.8) {
+      this.horizontalCenterMeters += dist;
+      if (this.horizontalCenterMeters >= 4.5) {
+        this.surfaceBuriedSpot('waves');
+      }
+    }
+
+    // Pattern 2: Circles traced around the tall standing stone (Island 1 at -2.4, -1.2)
+    const rx = mx - -2.4;
+    const rz = mz - -1.2;
+    const rDist = Math.hypot(rx, rz);
+    if (rDist >= 1.05 && rDist <= 3.35) {
+      const angle = Math.atan2(rz, rx); // -PI..PI
+      const sector = Math.floor(((angle + Math.PI) / (Math.PI * 2)) * 8) & 7;
+      this.circleSectorMask |= 1 << sector;
+      let bits = 0;
+      for (let i = 0; i < 8; i++) {
+        if ((this.circleSectorMask & (1 << i)) !== 0) bits++;
+      }
+      if (bits >= 5) {
+        this.surfaceBuriedSpot('circle');
+      }
+    }
+
+    // Pattern 3: Wide sweeping rake strokes across at least 3 quadrants of the courtyard
+    const q = (mx >= 0 ? 1 : 0) + (mz >= 0 ? 2 : 0);
+    this.quadrantMeters[q] += dist;
+    const activeQuads = this.quadrantMeters.filter((m) => m >= 1.8).length;
+    if (activeQuads >= 3 && this.totalFreshRakeMeters >= 9.0) {
+      this.surfaceBuriedSpot('sweep');
+    }
+  }
+
+  private surfaceBuriedSpot(patternId: 'waves' | 'circle' | 'sweep'): void {
+    const spot = this.buriedSpots.find((s) => s.patternId === patternId);
+    if (!spot || spot.collected || spot.surfaced) return;
+    spot.surfaced = true;
+    spot.mesh.visible = true;
+    spot.interactable.radius = 2.6;
+    this.callbacks.onPatternSurfaced(patternId);
   }
 
   public resetSandPattern(): void {
@@ -485,10 +644,24 @@ export class ZenGardenScene implements LiminalScene {
   public update(dt: number, elapsed: number, playerPos: THREE.Vector3): void {
     this.rainCurrent += (this.rainTarget - this.rainCurrent) * Math.min(1, dt * 1.4);
 
-    // Gentle candle flicker on the two carved stone Toro lanterns
-    for (let i = 0; i < this.lanternLights.length; i++) {
-      const f = 0.88 + Math.sin(elapsed * 4.4 + i * 2.1) * 0.08 + Math.cos(elapsed * 9.8 + i) * 0.04;
-      this.lanternLights[i].intensity = 3.8 * f;
+    // Gentle candle flicker on lit carved stone Toro lanterns (unlit ones stay quiet & dark)
+    for (let i = 0; i < this.stoneLanterns.length; i++) {
+      const l = this.stoneLanterns[i];
+      if (l.lit) {
+        const f = 0.88 + Math.sin(elapsed * 4.4 + i * 2.1) * 0.08 + Math.cos(elapsed * 9.8 + i) * 0.04;
+        l.light.intensity = 3.8 * f;
+      } else {
+        l.light.intensity = 0;
+      }
+    }
+
+    // Subtle shimmer hover on any surfaced buried keepsake waiting in the gravel
+    for (let i = 0; i < this.buriedSpots.length; i++) {
+      const spot = this.buriedSpots[i];
+      if (spot.mesh.visible) {
+        spot.mesh.rotation.y = elapsed * 1.1 + i;
+        spot.mesh.position.y = spot.baseY + Math.sin(elapsed * 2.6 + i) * 0.025;
+      }
     }
 
     // Gentle night breeze swaying the hanging wind chime & bamboo stalks
@@ -608,7 +781,11 @@ export class ZenGardenScene implements LiminalScene {
 
   // -------------------- Courtyard Architecture Builders --------------------
 
-  private buildVerandaAndWalls(): THREE.Group {
+  private buildVerandaAndWalls(): {
+    chimeGroup: THREE.Group;
+    gatePaperMesh: THREE.Mesh;
+    gatePaperMat: THREE.MeshBasicMaterial;
+  } {
     const darkCedar = applyPS1VertexSnap(
       new THREE.MeshLambertMaterial({ map: this.textures.pilingWood, color: 0x7b6a5c })
     );
@@ -685,6 +862,15 @@ export class ZenGardenScene implements LiminalScene {
     marker.position.set(-3.3, 0.54, 5.42);
     this.scene.add(marker);
 
+    // Found Rake-Pattern Sketchbook resting on the veranda edge
+    const sketchBook = new THREE.Mesh(
+      new THREE.BoxGeometry(0.36, 0.04, 0.28),
+      applyPS1VertexSnap(new THREE.MeshLambertMaterial({ color: 0xded3bb }))
+    );
+    sketchBook.position.set(2.05, 0.48, 5.65);
+    sketchBook.rotation.y = -0.24;
+    this.scene.add(sketchBook);
+
     // Hanging bronze wind chime (Furin) beneath veranda eaves
     const chimeGroup = new THREE.Group();
     chimeGroup.position.set(2.15, 3.05, 5.55);
@@ -729,7 +915,14 @@ export class ZenGardenScene implements LiminalScene {
     gateRoof.position.set(0, 2.68, -6.08);
     this.scene.add(gateFrame, gateRoof);
 
-    return chimeGroup;
+    // Folded paper tucked beside the cedar gate latch
+    const gatePaperMat = new THREE.MeshBasicMaterial({ color: 0x768290 });
+    const gatePaperMesh = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.28, 0.03), gatePaperMat);
+    gatePaperMesh.position.set(0.32, 1.28, -5.84);
+    gatePaperMesh.rotation.z = 0.08;
+    this.scene.add(gatePaperMesh);
+
+    return { chimeGroup, gatePaperMesh, gatePaperMat };
   }
 
   private buildBoulderIslands(): void {
@@ -775,14 +968,14 @@ export class ZenGardenScene implements LiminalScene {
     this.scene.add(r3, r3b, moss3);
   }
 
-  private buildStoneLantern(x: number, z: number): void {
+  private buildStoneLantern(side: 'west' | 'east', x: number, z: number): void {
     const group = new THREE.Group();
     group.position.set(x, 0, z);
 
     const stoneMat = applyPS1VertexSnap(
       new THREE.MeshLambertMaterial({ color: 0x5c636b, flatShading: true })
     );
-    const glowMat = new THREE.MeshBasicMaterial({ color: 0xffcf7e });
+    const fireboxMat = new THREE.MeshBasicMaterial({ color: 0x2a313b });
 
     const base = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.46, 0.24, 6), stoneMat);
     base.position.y = 0.12;
@@ -790,17 +983,93 @@ export class ZenGardenScene implements LiminalScene {
     shaft.position.y = 0.7;
     const tray = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.24, 0.16, 6), stoneMat);
     tray.position.y = 1.24;
-    const firebox = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.36, 0.36), glowMat);
+    const firebox = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.36, 0.36), fireboxMat);
     firebox.position.y = 1.48;
     const cap = new THREE.Mesh(new THREE.ConeGeometry(0.62, 0.38, 6), stoneMat);
     cap.position.y = 1.84;
 
-    const light = new THREE.PointLight(0xffad54, 3.8, 12, 1.55);
+    const light = new THREE.PointLight(0xffad54, 0, 13, 1.5);
     light.position.y = 1.5;
-    this.lanternLights.push(light);
 
     group.add(base, shaft, tray, firebox, cap, light);
     this.scene.add(group);
+
+    const interactable: InteractableTarget = {
+      id: `zen-lantern-${side}`,
+      label: `[E] Light ${side} stone lantern`,
+      sublabel: 'Carved stone Toro lantern',
+      position: new THREE.Vector3(x, 1.45, z),
+      radius: 2.5,
+      onInteract: () => this.callbacks.onLightStoneLantern(side),
+    };
+    this.interactables.push(interactable);
+    this.stoneLanterns.push({
+      side,
+      light,
+      fireboxMat,
+      interactable,
+      lit: false,
+    });
+  }
+
+  private buildBuriedKeepsakeSpot(
+    patternId: 'waves' | 'circle' | 'sweep',
+    keepsakeId: string,
+    x: number,
+    z: number,
+    tintHex: number
+  ): void {
+    const group = new THREE.Group();
+    const baseY = 0.12;
+    group.position.set(x, baseY, z);
+
+    const obj = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.13, 0),
+      new THREE.MeshBasicMaterial({ color: tintHex })
+    );
+    obj.scale.set(1.3, 0.55, 1.0);
+    const halo = new THREE.Mesh(
+      new THREE.RingGeometry(0.18, 0.28, 12),
+      new THREE.MeshBasicMaterial({
+        color: 0xffd288,
+        transparent: true,
+        opacity: 0.55,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+    );
+    halo.rotation.x = -Math.PI / 2;
+    halo.position.y = -0.06;
+    group.add(obj, halo);
+    group.visible = false;
+    this.scene.add(group);
+
+    const interactable: InteractableTarget = {
+      id: `zen-buried-${patternId}`,
+      label: '[E] Pick up surfaced keepsake from the gravel',
+      sublabel: 'Uncovered by your wooden rake',
+      position: new THREE.Vector3(x, 0.25, z),
+      radius: 0,
+      onInteract: () => {
+        const spot = this.buriedSpots.find((s) => s.patternId === patternId);
+        if (!spot || !spot.surfaced) return;
+        spot.surfaced = false;
+        spot.collected = true;
+        spot.mesh.visible = false;
+        spot.interactable.radius = 0;
+        this.callbacks.onCollectBuriedKeepsake(patternId);
+      },
+    };
+    this.interactables.push(interactable);
+    this.buriedSpots.push({
+      patternId,
+      keepsakeId,
+      mesh: group,
+      baseY,
+      interactable,
+      surfaced: false,
+      collected: false,
+    });
   }
 
   private buildBambooFountain(x: number, z: number): THREE.Group {

@@ -213,6 +213,7 @@ export class AdaptiveAudioEngine {
   private indoors = false;
   private worldShift: WorldShiftState = {
     discoveredCount: 0,
+    totalTracksFound: 0,
     unlockedStems: {
       padBass: true,
       vibraphone: false,
@@ -226,6 +227,10 @@ export class AdaptiveAudioEngine {
     horizonShimmer: 0,
     radioClarity: 0.15,
     dinerWarmth: 0,
+    secondCabinMug: false,
+    litZenLanternCount: 0,
+    rowboatAvailable: false,
+    dawnActive: false,
   };
 
   public async start(anchors: SpatialAnchors): Promise<void> {
@@ -900,6 +905,109 @@ export class AdaptiveAudioEngine {
     osc2.start(now + 0.08);
     osc1.stop(now + 1.4);
     osc2.stop(now + 1.4);
+  }
+
+  public playDistantPayphoneRing(): void {
+    if (!this.started || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    // Quiet double-ring echoing across the snowy platform at still moments
+    for (let r = 0; r < 2; r++) {
+      const t = now + r * 0.65;
+      const osc1 = this.ctx.createOscillator();
+      const osc2 = this.ctx.createOscillator();
+      osc1.frequency.value = 440;
+      osc2.frequency.value = 480;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 920;
+      bp.Q.value = 1.6;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.0004, t);
+      g.gain.linearRampToValueAtTime(0.038 * this.mixer.ambience, t + 0.03);
+      g.gain.setValueAtTime(0.038 * this.mixer.ambience, t + 0.36);
+      g.gain.exponentialRampToValueAtTime(0.0004, t + 0.44);
+      osc1.connect(bp);
+      osc2.connect(bp);
+      bp.connect(g);
+      g.connect(this.reverbSend);
+      osc1.start(t);
+      osc2.start(t);
+      osc1.stop(t + 0.46);
+      osc2.stop(t + 0.46);
+    }
+  }
+
+  public playOarSplash(): void {
+    if (!this.started || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.brownNoiseBuffer;
+    const f = this.ctx.createBiquadFilter();
+    f.type = 'bandpass';
+    f.frequency.setValueAtTime(420, now);
+    f.frequency.exponentialRampToValueAtTime(190, now + 0.55);
+    f.Q.value = 1.2;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.16, now + 0.08);
+    g.gain.exponentialRampToValueAtTime(0.0008, now + 0.65);
+    src.connect(f);
+    f.connect(g);
+    g.connect(this.foleyBus);
+    g.connect(this.reverbSend);
+    src.start(now, Math.random() * 1.5, 0.7);
+  }
+
+  public playDawnResolution(): void {
+    if (!this.started || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    // Lush warm dawn sunrise resolution: Fmaj9 -> Cmaj9
+    this.triggerEtherealChord([174.61, 220.0, 261.63, 329.63, 392.0], now + 0.1, 7.5, 0.22);
+    this.triggerEtherealChord([130.81, 196.0, 246.94, 293.66, 329.63], now + 4.8, 8.0, 0.2);
+    this.triggerVibraphoneNote(523.25, now + 1.1, 4.5, 0.14, this.reverbSend);
+    this.triggerVibraphoneNote(659.25, now + 2.2, 4.8, 0.13, this.reverbSend);
+    this.triggerVibraphoneNote(783.99, now + 3.4, 5.2, 0.12, this.reverbSend);
+    this.triggerDawnBirdChirp(now + 2.8);
+    this.triggerDawnBirdChirp(now + 5.6);
+  }
+
+  private triggerDawnBirdChirp(startTime: number): void {
+    if (!this.ctx) return;
+    const base = 2450 + Math.random() * 950;
+    for (let n = 0; n < 2; n++) {
+      const t = startTime + n * 0.22;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(base, t);
+      osc.frequency.exponentialRampToValueAtTime(base * (n === 0 ? 1.28 : 0.88), t + 0.12);
+      const g = this.ctx.createGain();
+      const peak = 0.022 * this.mixer.ambience;
+      g.gain.setValueAtTime(0.0002, t);
+      g.gain.linearRampToValueAtTime(peak, t + 0.03);
+      g.gain.exponentialRampToValueAtTime(0.0002, t + 0.15);
+      osc.connect(g);
+      g.connect(this.reverbSend);
+      osc.start(t);
+      osc.stop(t + 0.17);
+    }
+  }
+
+  public playCorkPop(): void {
+    if (!this.started || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(160, now);
+    osc.frequency.exponentialRampToValueAtTime(740, now + 0.055);
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.24, now + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0008, now + 0.09);
+    osc.connect(g);
+    g.connect(this.foleyBus);
+    g.connect(this.reverbSend);
+    osc.start(now);
+    osc.stop(now + 0.11);
   }
 
   public playStoneSkip(bounceIndex: number): void {
@@ -1582,13 +1690,16 @@ export class AdaptiveAudioEngine {
   }
 
   private maybePlayFireCrackle(): void {
-    if (
-      !this.started ||
-      !this.ctx ||
-      this.activeSceneId !== 'dark-lake' ||
-      !this.indoors ||
-      this.ctx.state !== 'running'
-    ) {
+    if (!this.started || !this.ctx || this.ctx.state !== 'running') {
+      return;
+    }
+    if (this.activeSceneId === 'dark-lake' && this.worldShift.dawnActive && !this.indoors) {
+      if (Math.random() < 0.05) {
+        this.triggerDawnBirdChirp(this.ctx.currentTime + 0.08);
+      }
+      return;
+    }
+    if (this.activeSceneId !== 'dark-lake' || !this.indoors) {
       return;
     }
     if (Math.random() > 0.48) return;

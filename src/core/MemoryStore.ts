@@ -7,7 +7,13 @@ import type {
   TapePresetId,
   WorldShiftState,
 } from './types';
-import { KEEPSAKES, PLACES, type KeepsakeDefinition, type PlaceDefinition } from '../story/keepsakes';
+import {
+  KEEPSAKES,
+  KEEPSAKE_BY_ID,
+  PLACES,
+  type KeepsakeDefinition,
+  type PlaceDefinition,
+} from '../story/keepsakes';
 
 const STORAGE_KEY = 'stillwater_tape_memory_v1';
 
@@ -26,6 +32,9 @@ function clamp01(value: unknown, fallback: number): number {
 interface PersistedData {
   discoveredRelics: RelicId[];
   discoveredKeepsakes?: string[];
+  litZenLanterns?: string[];
+  endingReached?: boolean;
+  dawnActive?: boolean;
   fishCaught: number;
   totalCasts: number;
   atmosphere: AtmosphereSettings;
@@ -58,6 +67,9 @@ export type MemoryListener = () => void;
 export class MemoryStore {
   private discoveredRelics = new Set<RelicId>();
   private discoveredKeepsakes = new Set<string>();
+  private litZenLanterns = new Set<string>();
+  private endingReached = false;
+  private dawnActive = false;
   private fishCaught = 0;
   private totalCasts = 0;
   private atmosphere: AtmosphereSettings = structuredClone(DEFAULT_ATMOSPHERE);
@@ -106,8 +118,58 @@ export class MemoryStore {
     return true;
   }
 
+  public hasKeepsakeById(id: string): boolean {
+    const k = KEEPSAKE_BY_ID[id];
+    return k ? this.hasKeepsake(k) : false;
+  }
+
+  public discoverKeepsakeById(id: string): { keepsake: KeepsakeDefinition; isNew: boolean } | null {
+    const k = KEEPSAKE_BY_ID[id];
+    if (!k) return null;
+    const isNew = this.discoverKeepsake(k);
+    return { keepsake: k, isNew };
+  }
+
+  public isZenLanternLit(id: string): boolean {
+    return this.litZenLanterns.has(id);
+  }
+
+  public lightZenLantern(id: string): boolean {
+    if (this.litZenLanterns.has(id)) return false;
+    this.litZenLanterns.add(id);
+    this.save();
+    this.emit();
+    return true;
+  }
+
+  public isEndingReached(): boolean {
+    return this.endingReached;
+  }
+
+  public isDawnActive(): boolean {
+    return this.dawnActive;
+  }
+
+  public completeEnding(): void {
+    this.endingReached = true;
+    this.dawnActive = true;
+    this.save();
+    this.emit();
+  }
+
+  public setDawnActive(active: boolean): void {
+    if (!this.endingReached || this.dawnActive === active) return;
+    this.dawnActive = active;
+    this.save();
+    this.emit();
+  }
+
   public getFoundTrackCount(): number {
     return KEEPSAKES.filter((k) => this.hasKeepsake(k)).length;
+  }
+
+  public isTapeComplete(): boolean {
+    return this.getFoundTrackCount() >= KEEPSAKES.length;
   }
 
   /** A place is complete once every one of its tracks has a found keepsake. */
@@ -118,7 +180,10 @@ export class MemoryStore {
 
   /** The soaked tape label: fragments of completed places are readable, the rest stays smeared. */
   public getTapeLabel(): string {
-    return PLACES.map((p) => (this.isPlaceComplete(p) ? p.labelFragment : '~'.repeat(p.labelFragment.length))).join(' ');
+    const letters = PLACES.map((p) =>
+      this.isPlaceComplete(p) ? p.labelFragment : '~'.repeat(p.labelFragment.length)
+    ).join(' ');
+    return this.endingReached ? `FOR YOU — ${letters}` : letters;
   }
 
   public recordFishCaught(): void {
@@ -218,6 +283,9 @@ export class MemoryStore {
   public resetAllMemories(): void {
     this.discoveredRelics.clear();
     this.discoveredKeepsakes.clear();
+    this.litZenLanterns.clear();
+    this.endingReached = false;
+    this.dawnActive = false;
     this.fishCaught = 0;
     this.totalCasts = 0;
     this.save();
@@ -227,24 +295,30 @@ export class MemoryStore {
   public getWorldShift(): WorldShiftState {
     const has = (id: RelicId) => this.discoveredRelics.has(id);
     const count = this.discoveredRelics.size;
+    const totalTracksFound = this.getFoundTrackCount();
 
     const unlockedStems: Record<StemId, boolean> = {
       padBass: true,
-      vibraphone: has('polaroid'),
-      tremoloGuitar: has('cassette'),
-      brushedDrums: has('wristwatch'),
-      memoryTape: has('motelKey') || has('dinerMug') || count >= 3,
+      vibraphone: has('polaroid') || totalTracksFound >= 4,
+      tremoloGuitar: has('cassette') || totalTracksFound >= 2,
+      brushedDrums: has('wristwatch') || totalTracksFound >= 8,
+      memoryTape: has('motelKey') || has('dinerMug') || totalTracksFound >= 6,
     };
 
     return {
       discoveredCount: count,
+      totalTracksFound,
       unlockedStems,
-      cabinWarmth: (has('motelKey') ? 0.55 : 0) + (has('dinerMug') ? 0.25 : 0) + count * 0.04,
+      cabinWarmth: (has('motelKey') ? 0.55 : 0) + (has('dinerMug') ? 0.25 : 0) + totalTracksFound * 0.025,
       fogDensityShift: has('wristwatch') ? 0.006 : 0,
-      distantLightVisible: has('matchbook'),
-      horizonShimmer: has('polaroid') ? 1 : 0,
-      radioClarity: (has('cassette') ? 0.6 : 0.15) + (has('motelKey') ? 0.25 : 0),
+      distantLightVisible: has('matchbook') || this.isTapeComplete(),
+      horizonShimmer: has('polaroid') || this.dawnActive ? 1 : 0,
+      radioClarity: (has('cassette') ? 0.6 : 0.15) + (has('motelKey') ? 0.25 : 0) + totalTracksFound * 0.015,
       dinerWarmth: has('dinerMug') ? 1 : 0,
+      secondCabinMug: this.hasKeepsakeById('shore-bottle'),
+      litZenLanternCount: this.litZenLanterns.size,
+      rowboatAvailable: this.isTapeComplete(),
+      dawnActive: this.dawnActive,
     };
   }
 
@@ -268,6 +342,17 @@ export class MemoryStore {
         for (const id of parsed.discoveredKeepsakes) {
           this.discoveredKeepsakes.add(id);
         }
+      }
+      if (Array.isArray(parsed.litZenLanterns)) {
+        for (const id of parsed.litZenLanterns) {
+          this.litZenLanterns.add(id);
+        }
+      }
+      if (typeof parsed.endingReached === 'boolean') {
+        this.endingReached = parsed.endingReached;
+      }
+      if (typeof parsed.dawnActive === 'boolean') {
+        this.dawnActive = parsed.dawnActive && this.endingReached;
       }
       if (typeof parsed.fishCaught === 'number') {
         this.fishCaught = parsed.fishCaught;
@@ -305,6 +390,9 @@ export class MemoryStore {
       const data: PersistedData = {
         discoveredRelics: Array.from(this.discoveredRelics),
         discoveredKeepsakes: Array.from(this.discoveredKeepsakes),
+        litZenLanterns: Array.from(this.litZenLanterns),
+        endingReached: this.endingReached,
+        dawnActive: this.dawnActive,
         fishCaught: this.fishCaught,
         totalCasts: this.totalCasts,
         atmosphere: this.atmosphere,

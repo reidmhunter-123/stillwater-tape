@@ -159,6 +159,19 @@ export class FirstPersonController {
     return out;
   }
 
+  /**
+   * Free-look seated ride mode (used while gliding across Dark Lake in the wooden rowboat).
+   */
+  public rideSeat(seatEyePos: THREE.Vector3, input: InputState, rollTilt = 0): void {
+    this.yaw -= input.lookDeltaX;
+    this.pitch = Math.max(-1.25, Math.min(1.22, this.pitch - input.lookDeltaY));
+    this.position.copy(seatEyePos);
+    this.camera.position.copy(seatEyePos);
+    this.camera.rotation.y = this.yaw;
+    this.camera.rotation.x = this.pitch;
+    this.camera.rotation.z = rollTilt;
+  }
+
   private syncCamera(elapsed: number): void {
     const speedRatio = Math.min(1, this.velocity.length() / this.walkSpeed);
     const walkBobY = Math.sin(this.bobPhase * 2) * 0.026 * speedRatio;

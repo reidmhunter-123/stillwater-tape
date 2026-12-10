@@ -54,6 +54,7 @@ uniform float uLanternIntensity;
 uniform vec3 uDistantLightPos;
 uniform float uDistantLightAlpha;
 uniform float uHorizonShimmer;
+uniform float uDawnMix;
 uniform vec4 uRipples[8]; // xy = world xz, z = startTime, w = strength
 
 varying vec3 vWorldPos;
@@ -117,10 +118,23 @@ void main() {
   vec3 N = normalize(vec3(nx, 1.0, nz));
   float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.1);
 
-  // Ink-black nocturnal lake base (linear space) with subtle cool moonlit fresnel sheen
-  vec3 deepColor = vec3(0.003, 0.006, 0.012);
-  vec3 skyReflect = vec3(0.014, 0.026, 0.046) + vec3(0.008, 0.012, 0.02) * uHorizonShimmer;
+  // Ink-black nocturnal lake base -> calm morning silver-blue water as dawn arrives
+  vec3 nightDeep = vec3(0.003, 0.006, 0.012);
+  vec3 dawnDeep = vec3(0.045, 0.088, 0.145);
+  vec3 deepColor = mix(nightDeep, dawnDeep, uDawnMix);
+
+  vec3 nightReflect = vec3(0.014, 0.026, 0.046) + vec3(0.008, 0.012, 0.02) * uHorizonShimmer;
+  vec3 dawnReflect = vec3(0.28, 0.25, 0.30);
+  vec3 skyReflect = mix(nightReflect, dawnReflect, uDawnMix);
   vec3 color = mix(deepColor, skyReflect, clamp(fresnel * 0.85 + vWaveHeight * 0.9, 0.0, 1.0));
+
+  // Soft pale sunrise shimmer across the morning water toward the far shore
+  if (uDawnMix > 0.01) {
+    vec3 dawnSunDir = normalize(vec3(0.04, 0.16, -0.98));
+    vec3 Hsun = normalize(dawnSunDir + V);
+    float dawnStreak = pow(max(dot(normalize(vec3(N.x * 2.4, 1.0, N.z * 0.35)), Hsun), 0.0), 28.0);
+    color += vec3(0.95, 0.52, 0.26) * dawnStreak * 0.65 * uDawnMix;
+  }
 
   // Warm trembling reflection of the Cabin's single lit window
   vec3 toCabin = uCabinLightPos - vWorldPos;
@@ -174,20 +188,35 @@ const SKY_FRAGMENT = /* glsl */ `
 precision highp float;
 uniform vec3 uFogColor;
 uniform float uHorizonShimmer;
+uniform float uDawnMix;
 varying vec3 vLocalPos;
 
 void main() {
-  float h = clamp(vLocalPos.y, 0.0, 1.0);
-  vec3 horizon = uFogColor * (1.35 + uHorizonShimmer * 0.22);
-  vec3 zenith = vec3(0.002, 0.004, 0.009);
-  vec3 sky = mix(horizon, zenith, pow(h, 0.55));
+  vec3 d = normalize(vLocalPos);
+  float h = clamp(d.y, 0.0, 1.0);
 
-  // Faint foggy occluded moon halo far out over the dark lake
+  // Midnight 02:14 sky
+  vec3 nightHorizon = vec3(0.008, 0.015, 0.028) * (1.35 + uHorizonShimmer * 0.22);
+  vec3 nightZenith = vec3(0.002, 0.004, 0.009);
+  vec3 nightSky = mix(nightHorizon, nightZenith, pow(h, 0.55));
   vec3 moonDir = normalize(vec3(0.22, 0.24, -0.94));
-  float moonDot = max(dot(normalize(vLocalPos), moonDir), 0.0);
+  float moonDot = max(dot(d, moonDir), 0.0);
   float halo = pow(moonDot, 16.0) * 0.04 + pow(moonDot, 160.0) * 0.09;
-  sky += vec3(0.45, 0.58, 0.78) * halo;
+  nightSky += vec3(0.45, 0.58, 0.78) * halo;
 
+  // Pale rose-gold morning sunrise sky over the far shore
+  vec3 dawnHorizon = vec3(0.76, 0.42, 0.29);
+  vec3 dawnMid = vec3(0.26, 0.30, 0.46);
+  vec3 dawnZenith = vec3(0.075, 0.15, 0.32);
+  vec3 dawnSky = mix(dawnHorizon, dawnMid, smoothstep(0.0, 0.28, h));
+  dawnSky = mix(dawnSky, dawnZenith, smoothstep(0.22, 0.78, h));
+  vec3 sunDir = normalize(vec3(0.04, 0.14, -0.98));
+  float sunDot = max(dot(d, sunDir), 0.0);
+  dawnSky += vec3(1.1, 0.65, 0.32) * (pow(sunDot, 10.0) * 0.36 + pow(sunDot, 140.0) * 0.65);
+  dawnSky = mix(dawnSky, vec3(1.8, 1.35, 0.92), smoothstep(0.9975, 0.9992, sunDot));
+  dawnSky = mix(dawnSky, uFogColor, (1.0 - smoothstep(0.0, 0.14, h)) * 0.35);
+
+  vec3 sky = mix(nightSky, dawnSky, uDawnMix);
   gl_FragColor = vec4(sky, 1.0);
 }
 `;
@@ -216,6 +245,8 @@ export interface DarkLakeCallbacks {
   onInteractCabinRadio: () => void;
   onInteractCabinNote: () => void;
   onInteractCabinLamp: (lit: boolean) => void;
+  onBoardRowboat: () => void;
+  onLetMorningCome: () => void;
 }
 
 /**
@@ -231,8 +262,32 @@ export class DarkLakeScene implements LiminalScene {
 
   private readonly textures: TextureBundle;
   private readonly fog: THREE.FogExp2;
+  private readonly hemiLight: THREE.HemisphereLight;
+  private readonly dirLight: THREE.DirectionalLight;
   private readonly waterMaterial: THREE.ShaderMaterial;
   private readonly skyMaterial: THREE.ShaderMaterial;
+  private readonly nightFogColor = new THREE.Color(0x101925);
+  private readonly dawnFogColor = new THREE.Color(0x887f8c);
+  private readonly nightHemiSky = new THREE.Color(0x5d7ca0);
+  private readonly dawnHemiSky = new THREE.Color(0xe6d3c6);
+  private readonly nightHemiGround = new THREE.Color(0x1a222b);
+  private readonly dawnHemiGround = new THREE.Color(0x4a5562);
+  private readonly nightDirColor = new THREE.Color(0x9bb8dd);
+  private readonly dawnDirColor = new THREE.Color(0xffd0a0);
+  private readonly workFogColor = new THREE.Color();
+  private dawnMix = 0;
+
+  // Endgame wooden rowboat & far-shore landing post
+  private readonly rowboatGroup: THREE.Group;
+  private readonly leftOarPivot: THREE.Group;
+  private readonly rightOarPivot: THREE.Group;
+  private readonly farShoreGroup: THREE.Group;
+  private readonly rowboatInteractable: InteractableTarget;
+  private readonly morningInteractable: InteractableTarget;
+  private inRowboat = false;
+  private rowboatProgress = 0;
+  private oarPhase = 0;
+  private oarSoundCooldown = 0;
 
   private readonly cabinLight: THREE.PointLight;
   private readonly cabinInteriorLight: THREE.PointLight;
@@ -243,7 +298,9 @@ export class DarkLakeScene implements LiminalScene {
   private readonly cabinWindowMat: THREE.MeshBasicMaterial;
   private readonly cabinDoorPivot: THREE.Group;
   private readonly cabinDoorInteractable: InteractableTarget;
+  private readonly cabinRadioInteractable: InteractableTarget;
   private readonly cabinRelicShelf: THREE.Group;
+  private readonly secondMugGroup: THREE.Group;
   private readonly cabinSeatWorldPos = new THREE.Vector3();
   private readonly dockLanternGroup: THREE.Group;
   private readonly dockLanternLight: THREE.PointLight;
@@ -266,6 +323,7 @@ export class DarkLakeScene implements LiminalScene {
   private baseFogDensity = 0.036;
   private worldShift: WorldShiftState = {
     discoveredCount: 0,
+    totalTracksFound: 0,
     unlockedStems: {
       padBass: true,
       vibraphone: false,
@@ -279,6 +337,10 @@ export class DarkLakeScene implements LiminalScene {
     horizonShimmer: 0,
     radioClarity: 0.15,
     dinerWarmth: 0,
+    secondCabinMug: false,
+    litZenLanternCount: 0,
+    rowboatAvailable: false,
+    dawnActive: false,
   };
   private elapsedCache = 0;
   private lanternManualDim = false;
@@ -311,15 +373,15 @@ export class DarkLakeScene implements LiminalScene {
       this.ripplePool.push(new THREE.Vector4(0, 0, -999, 0));
     }
 
-    // 1. Lighting: Nocturnal moonlit fill + warm cabin amber + warm dock lantern
-    const hemi = new THREE.HemisphereLight(0x5d7ca0, 0x1a222b, 0.48);
-    this.scene.add(hemi);
+    // 1. Lighting: Nocturnal moonlit fill (morphs into warm morning light at dawn)
+    this.hemiLight = new THREE.HemisphereLight(0x5d7ca0, 0x1a222b, 0.48);
+    this.scene.add(this.hemiLight);
 
-    const moonLight = new THREE.DirectionalLight(0x9bb8dd, 0.34);
-    moonLight.position.set(16, 28, -32);
-    this.scene.add(moonLight);
+    this.dirLight = new THREE.DirectionalLight(0x9bb8dd, 0.34);
+    this.dirLight.position.set(16, 28, -32);
+    this.scene.add(this.dirLight);
 
-    // 2. Nocturnal hazy sky dome
+    // 2. Nocturnal hazy sky dome -> pale morning dawn sky
     this.skyMaterial = new THREE.ShaderMaterial({
       vertexShader: SKY_VERTEX,
       fragmentShader: SKY_FRAGMENT,
@@ -328,6 +390,7 @@ export class DarkLakeScene implements LiminalScene {
       uniforms: {
         uFogColor: { value: fogColor.clone() },
         uHorizonShimmer: { value: 0 },
+        uDawnMix: { value: 0 },
       },
     });
     const skyMesh = new THREE.Mesh(new THREE.SphereGeometry(140, 20, 12), this.skyMaterial);
@@ -353,6 +416,7 @@ export class DarkLakeScene implements LiminalScene {
         uDistantLightPos: { value: distantLightPos.clone() },
         uDistantLightAlpha: { value: 0 },
         uHorizonShimmer: { value: 0 },
+        uDawnMix: { value: 0 },
         uRipples: { value: this.ripplePool },
       },
     });
@@ -382,6 +446,7 @@ export class DarkLakeScene implements LiminalScene {
     this.cabinWindowMat = cabinRefs.windowMat;
     this.cabinDoorPivot = cabinRefs.doorPivot;
     this.cabinRelicShelf = cabinRefs.relicShelf;
+    this.secondMugGroup = cabinRefs.secondMugGroup;
     this.cabinSeatWorldPos.copy(cabinRefs.chairSeatPos);
 
     // 7. Surrounding silhouetted Pacific Northwest pines & mossy boulders
@@ -398,6 +463,18 @@ export class DarkLakeScene implements LiminalScene {
     this.distantLightMesh = new THREE.Mesh(new THREE.SphereGeometry(0.28, 6, 6), distantMat);
     this.distantLightMesh.position.copy(distantLightPos);
     this.scene.add(this.distantLightMesh);
+
+    // 8b. Endgame Wooden Rowboat moored by the dock + Far-Shore Lantern Post
+    const boatRefs = this.buildWoodenRowboat();
+    this.rowboatGroup = boatRefs.boatGroup;
+    this.leftOarPivot = boatRefs.leftOarPivot;
+    this.rightOarPivot = boatRefs.rightOarPivot;
+    this.rowboatGroup.visible = false;
+    this.scene.add(this.rowboatGroup);
+
+    this.farShoreGroup = this.buildFarShoreLanding();
+    this.farShoreGroup.visible = false;
+    this.scene.add(this.farShoreGroup);
 
     // 9. Low-drifting surface mist wisps over the dark lake
     this.buildMistWisps();
@@ -518,7 +595,25 @@ export class DarkLakeScene implements LiminalScene {
         },
       }
     );
+    this.rowboatInteractable = {
+      id: 'lake-rowboat',
+      label: '[E] Step into the wooden rowboat',
+      sublabel: 'Moored gently beside the dock',
+      position: new THREE.Vector3(-2.1, 0.9, -12.3),
+      radius: 0,
+      onInteract: callbacks.onBoardRowboat,
+    };
+    this.morningInteractable = {
+      id: 'lake-let-morning-come',
+      label: '[E] Let morning come',
+      sublabel: 'The far shore is quiet and close',
+      position: new THREE.Vector3(0, 1.35, -51.4),
+      radius: 0,
+      onInteract: callbacks.onLetMorningCome,
+    };
+    this.interactables.push(this.rowboatInteractable, this.morningInteractable);
     this.cabinDoorInteractable = this.interactables.find((i) => i.id === 'cabin-door')!;
+    this.cabinRadioInteractable = this.interactables.find((i) => i.id === 'cabin-radio')!;
   }
 
   public getSpawnPoint(): { position: THREE.Vector3; yaw: number; pitch: number } {
@@ -586,6 +681,18 @@ export class DarkLakeScene implements LiminalScene {
       this.cabinDoorInteractable.label = '[E] Unlock & open cabin door (Key #4)';
     } else {
       this.cabinDoorInteractable.label = '[E] Try cabin front door (Locked)';
+    }
+  }
+
+  public updateCabinRadioPrompt(playingTape: boolean, foundTracks: number, spotifyPlaying: boolean): void {
+    if (spotifyPlaying) {
+      this.cabinRadioInteractable.label = '[E] Turn cabin radio dial (Next Spotify track)';
+    } else if (playingTape) {
+      this.cabinRadioInteractable.label = '[E] Stop tape playback & tune FM radio';
+    } else if (foundTracks > 0) {
+      this.cabinRadioInteractable.label = '[E] Play recovered tape on cabin radio';
+    } else {
+      this.cabinRadioInteractable.label = '[E] Tune vintage cabin radio';
     }
   }
 
@@ -685,11 +792,118 @@ export class DarkLakeScene implements LiminalScene {
 
   public applyWorldShift(shift: WorldShiftState): void {
     this.worldShift = shift;
-    this.fog.density = this.baseFogDensity + shift.fogDensityShift;
-    this.waterMaterial.uniforms.uFogDensity.value = this.fog.density;
     this.waterMaterial.uniforms.uCabinWarmth.value = shift.cabinWarmth;
     this.waterMaterial.uniforms.uHorizonShimmer.value = shift.horizonShimmer;
     this.skyMaterial.uniforms.uHorizonShimmer.value = shift.horizonShimmer;
+    this.secondMugGroup.visible = shift.secondCabinMug;
+
+    const showBoat = shift.rowboatAvailable || shift.dawnActive;
+    this.rowboatGroup.visible = showBoat;
+    this.farShoreGroup.visible = showBoat;
+    this.refreshRowboatInteractables();
+  }
+
+  public isInRowboat(): boolean {
+    return this.inRowboat;
+  }
+
+  public hasReachedFarShore(): boolean {
+    return this.rowboatProgress >= 0.99;
+  }
+
+  public boardRowboat(): THREE.Vector3 {
+    this.inRowboat = true;
+    this.rowboatProgress = 0;
+    this.oarPhase = 0;
+    this.oarSoundCooldown = 0.6;
+    this.refreshRowboatInteractables();
+    this.positionRowboatFromProgress(this.elapsedCache);
+    return new THREE.Vector3(
+      this.rowboatGroup.position.x,
+      this.rowboatGroup.position.y + 1.15,
+      this.rowboatGroup.position.z + 0.15
+    );
+  }
+
+  public exitRowboatToDock(): { position: THREE.Vector3; yaw: number } {
+    this.inRowboat = false;
+    this.rowboatProgress = 0;
+    this.positionRowboatFromProgress(this.elapsedCache);
+    this.refreshRowboatInteractables();
+    return { position: new THREE.Vector3(0, 0.76, -11.4), yaw: 0 };
+  }
+
+  /**
+   * Advances the calm rowboat glide across the lake toward the far-shore lantern post.
+   */
+  public stepRowboat(
+    dt: number,
+    elapsed: number,
+    rowing: boolean
+  ): { seatEyePos: THREE.Vector3; rollTilt: number; oarSplashed: boolean; arrivedJustNow: boolean } {
+    const prevArrived = this.rowboatProgress >= 0.99;
+    let oarSplashed = false;
+
+    if (this.rowboatProgress < 1.0) {
+      // Gentle current drifts slowly forward even hands-off; holding W or Click rows smoothly
+      const speed = rowing ? 0.072 : 0.016;
+      this.rowboatProgress = Math.min(1.0, this.rowboatProgress + speed * dt);
+
+      const oarRate = rowing ? 3.2 : 1.0;
+      this.oarPhase += dt * oarRate;
+      const sweep = Math.sin(this.oarPhase) * (rowing ? 0.42 : 0.12);
+      const dip = Math.cos(this.oarPhase) * (rowing ? 0.18 : 0.05);
+      this.leftOarPivot.rotation.set(dip, sweep, -0.18);
+      this.rightOarPivot.rotation.set(dip, -sweep, 0.18);
+
+      this.oarSoundCooldown -= dt;
+      if (rowing && this.oarSoundCooldown <= 0) {
+        this.oarSoundCooldown = 1.45;
+        oarSplashed = true;
+        this.spawnWaterRipple(this.rowboatGroup.position.x - 1.1, this.rowboatGroup.position.z, 0.75);
+        this.spawnWaterRipple(this.rowboatGroup.position.x + 1.1, this.rowboatGroup.position.z, 0.75);
+      }
+    } else {
+      // Rest oars calmly in the water once arrived at the far-shore lantern post
+      this.leftOarPivot.rotation.set(0, 0, -0.14);
+      this.rightOarPivot.rotation.set(0, 0, 0.14);
+    }
+
+    this.positionRowboatFromProgress(elapsed);
+    const arrivedJustNow = !prevArrived && this.rowboatProgress >= 0.99;
+    if (arrivedJustNow) {
+      this.refreshRowboatInteractables();
+    }
+
+    const seatEyePos = new THREE.Vector3(
+      this.rowboatGroup.position.x,
+      this.rowboatGroup.position.y + 1.16,
+      this.rowboatGroup.position.z + 0.15
+    );
+    return {
+      seatEyePos,
+      rollTilt: this.rowboatGroup.rotation.z * 0.45,
+      oarSplashed,
+      arrivedJustNow,
+    };
+  }
+
+  private positionRowboatFromProgress(elapsed: number): void {
+    const t = this.rowboatProgress;
+    const smoothT = t * t * (3 - 2 * t);
+    const bx = THREE.MathUtils.lerp(-2.35, 0.0, smoothT);
+    const bz = THREE.MathUtils.lerp(-12.3, -48.8, smoothT);
+    const bobY = 0.06 + Math.sin(elapsed * 1.45) * 0.032;
+    this.rowboatGroup.position.set(bx, bobY, bz);
+    this.rowboatGroup.rotation.z = Math.sin(elapsed * 1.05) * 0.028;
+    this.rowboatGroup.rotation.x = Math.cos(elapsed * 0.9) * 0.016;
+  }
+
+  private refreshRowboatInteractables(): void {
+    const showBoat = this.worldShift.rowboatAvailable || this.worldShift.dawnActive;
+    this.rowboatInteractable.radius = showBoat && !this.inRowboat ? 3.5 : 0;
+    this.morningInteractable.radius =
+      this.inRowboat && this.hasReachedFarShore() && !this.worldShift.dawnActive ? 6.5 : 0;
   }
 
   /**
@@ -774,10 +988,34 @@ export class DarkLakeScene implements LiminalScene {
   public update(dt: number, elapsed: number, playerPos: THREE.Vector3): void {
     this.elapsedCache = elapsed;
 
-    // Smooth rain transition
+    // Smooth rain transition & serene Dawn sunrise atmosphere transition
     this.rainCurrent += (this.rainTarget - this.rainCurrent) * Math.min(1, dt * 1.4);
     this.waterMaterial.uniforms.uTime.value = elapsed;
     this.waterMaterial.uniforms.uRain.value = this.rainCurrent;
+
+    const dawnTarget = this.worldShift.dawnActive ? 1.0 : 0.0;
+    this.dawnMix += (dawnTarget - this.dawnMix) * Math.min(1, dt * (dawnTarget > this.dawnMix ? 0.18 : 0.65));
+    this.workFogColor.copy(this.nightFogColor).lerp(this.dawnFogColor, this.dawnMix);
+    (this.scene.background as THREE.Color).copy(this.workFogColor);
+    this.fog.color.copy(this.workFogColor);
+    const nightFogDensity = this.baseFogDensity + this.worldShift.fogDensityShift;
+    this.fog.density = THREE.MathUtils.lerp(nightFogDensity, 0.0155, this.dawnMix);
+    this.waterMaterial.uniforms.uFogColor.value.copy(this.workFogColor);
+    this.waterMaterial.uniforms.uFogDensity.value = this.fog.density;
+    this.waterMaterial.uniforms.uDawnMix.value = this.dawnMix;
+    this.skyMaterial.uniforms.uFogColor.value.copy(this.workFogColor);
+    this.skyMaterial.uniforms.uDawnMix.value = this.dawnMix;
+
+    this.hemiLight.color.copy(this.nightHemiSky).lerp(this.dawnHemiSky, this.dawnMix);
+    this.hemiLight.groundColor.copy(this.nightHemiGround).lerp(this.dawnHemiGround, this.dawnMix);
+    this.hemiLight.intensity = THREE.MathUtils.lerp(0.48, 1.15, this.dawnMix);
+    this.dirLight.color.copy(this.nightDirColor).lerp(this.dawnDirColor, this.dawnMix);
+    this.dirLight.intensity = THREE.MathUtils.lerp(0.34, 0.95, this.dawnMix);
+
+    // Gently bob moored rowboat beside the dock when player isn't actively steering it
+    if (this.rowboatGroup.visible && !this.inRowboat) {
+      this.positionRowboatFromProgress(elapsed);
+    }
 
     // Organic gentle flicker on the single glowing cabin lamp, window spill & fireplace embers
     const lampFactor = this.cabinLampLit ? 1.0 : 0.08;
@@ -1231,6 +1469,7 @@ export class DarkLakeScene implements LiminalScene {
     windowMat: THREE.MeshBasicMaterial;
     doorPivot: THREE.Group;
     relicShelf: THREE.Group;
+    secondMugGroup: THREE.Group;
     windowWorldPos: THREE.Vector3;
     doorWorldPos: THREE.Vector3;
     chairWorldPos: THREE.Vector3;
@@ -1439,6 +1678,25 @@ export class DarkLakeScene implements LiminalScene {
     relicShelf.position.set(1.15, 1.22, 1.62);
     cabin.add(relicShelf);
 
+    // Cross-Scene Echo: Second warm ceramic mug & folded receipt appearing beside the desk notebook
+    const secondMugGroup = new THREE.Group();
+    const ceramicMat = applyPS1VertexSnap(new THREE.MeshLambertMaterial({ color: 0xe6dfd0 }));
+    const coffeeMat = new THREE.MeshBasicMaterial({ color: 0x2a180e });
+    const mugBody = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.048, 0.11, 8), ceramicMat);
+    mugBody.position.y = 0.055;
+    const mugCoffee = new THREE.Mesh(new THREE.CircleGeometry(0.046, 8), coffeeMat);
+    mugCoffee.rotation.x = -Math.PI / 2;
+    mugCoffee.position.y = 0.105;
+    const mugHandle = new THREE.Mesh(new THREE.TorusGeometry(0.032, 0.008, 4, 8), ceramicMat);
+    mugHandle.position.set(0.055, 0.055, 0);
+    const receiptSlip = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.006, 0.16), paperMat);
+    receiptSlip.position.set(0.12, 0.004, 0.03);
+    receiptSlip.rotation.y = -0.35;
+    secondMugGroup.add(mugBody, mugCoffee, mugHandle, receiptSlip);
+    secondMugGroup.position.set(0.95, 1.22, 1.38);
+    secondMugGroup.visible = false;
+    cabin.add(secondMugGroup);
+
     // 3. Cozy Worn Deep-Red Armchair angled toward the glowing window & dark lake
     const chairGroup = new THREE.Group();
     chairGroup.position.set(0.95, 0.47, 0.18);
@@ -1599,6 +1857,7 @@ export class DarkLakeScene implements LiminalScene {
       windowMat,
       doorPivot,
       relicShelf,
+      secondMugGroup,
       windowWorldPos,
       doorWorldPos,
       chairWorldPos,
@@ -1769,5 +2028,112 @@ export class DarkLakeScene implements LiminalScene {
         phase: i * 1.35,
       });
     }
+  }
+
+  private buildWoodenRowboat(): {
+    boatGroup: THREE.Group;
+    leftOarPivot: THREE.Group;
+    rightOarPivot: THREE.Group;
+  } {
+    const boatGroup = new THREE.Group();
+    const hullMat = applyPS1VertexSnap(
+      new THREE.MeshLambertMaterial({ map: this.textures.dockWood, color: 0x8f745c })
+    );
+    const darkTrimMat = applyPS1VertexSnap(
+      new THREE.MeshLambertMaterial({ map: this.textures.pilingWood, color: 0x5c4738 })
+    );
+    const oarMat = applyPS1VertexSnap(new THREE.MeshLambertMaterial({ color: 0xb6976e }));
+
+    // Flat planked hull floor & gunwale walls
+    const floor = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.1, 2.55), hullMat);
+    floor.position.set(0, 0.08, 0);
+    const leftSide = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.42, 2.6), hullMat);
+    leftSide.position.set(-0.56, 0.28, 0);
+    leftSide.rotation.z = 0.14;
+    const rightSide = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.42, 2.6), hullMat);
+    rightSide.position.set(0.56, 0.28, 0);
+    rightSide.rotation.z = -0.14;
+    const stern = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.44, 0.12), darkTrimMat);
+    stern.position.set(0, 0.28, 1.3);
+    const bow = new THREE.Mesh(new THREE.ConeGeometry(0.68, 0.85, 4), hullMat);
+    bow.rotation.x = -Math.PI / 2;
+    bow.rotation.z = Math.PI / 4;
+    bow.scale.set(1.0, 1.0, 0.52);
+    bow.position.set(0, 0.26, -1.62);
+
+    // Wooden thwart bench seats
+    const midBench = new THREE.Mesh(new THREE.BoxGeometry(1.08, 0.07, 0.34), darkTrimMat);
+    midBench.position.set(0, 0.34, 0.15);
+    const bowBench = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.07, 0.32), darkTrimMat);
+    bowBench.position.set(0, 0.34, -0.82);
+
+    // Small warm amber bow lantern
+    const lanternGlass = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.06, 0.06, 0.14, 6),
+      new THREE.MeshBasicMaterial({ color: 0xffd282 })
+    );
+    lanternGlass.position.set(0, 0.48, -1.35);
+    const bowLight = new THREE.PointLight(0xffb258, 2.2, 8.5, 1.6);
+    bowLight.position.set(0, 0.56, -1.35);
+
+    boatGroup.add(floor, leftSide, rightSide, stern, bow, midBench, bowBench, lanternGlass, bowLight);
+
+    // Left & right pivoted wooden oars
+    const makeOar = (side: -1 | 1) => {
+      const pivot = new THREE.Group();
+      pivot.position.set(side * 0.58, 0.44, -0.15);
+      const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.025, 1.65, 5), oarMat);
+      shaft.rotation.z = Math.PI / 2;
+      shaft.position.set(side * 0.48, -0.08, 0);
+      const blade = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.03, 0.13), oarMat);
+      blade.position.set(side * 1.28, -0.16, 0);
+      pivot.add(shaft, blade);
+      boatGroup.add(pivot);
+      return pivot;
+    };
+    const leftOarPivot = makeOar(-1);
+    const rightOarPivot = makeOar(1);
+
+    boatGroup.position.set(-2.35, 0.06, -12.3);
+    return { boatGroup, leftOarPivot, rightOarPivot };
+  }
+
+  private buildFarShoreLanding(): THREE.Group {
+    const group = new THREE.Group();
+    group.position.set(0, 0, -52.2);
+
+    const pilingMat = applyPS1VertexSnap(
+      new THREE.MeshLambertMaterial({ map: this.textures.pilingWood, color: 0x6c5e54 })
+    );
+    const earthMat = applyPS1VertexSnap(
+      new THREE.MeshLambertMaterial({ map: this.textures.earthGround, color: 0x4b5752 })
+    );
+
+    // Small mossy far-shore spit & weathered wooden lantern post
+    const bank = new THREE.Mesh(new THREE.CylinderGeometry(3.8, 5.2, 0.7, 9), earthMat);
+    bank.position.set(0, -0.1, -2.0);
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 2.2, 6), pilingMat);
+    post.position.set(0, 1.0, 0);
+    const topCap = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.08, 0.42), pilingMat);
+    topCap.position.set(0, 2.1, 0);
+
+    // Glowing far-shore lantern & resting cassette case
+    const glow = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.09, 0.09, 0.2, 6),
+      new THREE.MeshBasicMaterial({ color: 0xffd584 })
+    );
+    glow.position.set(0.1, 2.26, 0);
+    const cassetteCase = new THREE.Mesh(
+      new THREE.BoxGeometry(0.16, 0.03, 0.11),
+      new THREE.MeshBasicMaterial({ color: 0xebe0c8 })
+    );
+    cassetteCase.position.set(-0.1, 2.16, 0.04);
+    cassetteCase.rotation.y = 0.25;
+
+    const beacon = new THREE.PointLight(0xffb45c, 4.4, 18, 1.35);
+    beacon.position.set(0, 2.35, 0.3);
+
+    group.add(bank, post, topCap, glow, cassetteCase, beacon);
+    return group;
   }
 }

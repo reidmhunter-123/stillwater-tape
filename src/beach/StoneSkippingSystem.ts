@@ -5,9 +5,15 @@ import type { InputState } from '../input/types';
 import { applyPS1VertexSnap } from '../rendering/PS1Material';
 import type { SunsetBeachScene } from '../scenes/SunsetBeachScene';
 
+export interface StoneSkipEvents {
+  onGoodSkip?: (bounces: number, lastPos: THREE.Vector3) => void;
+  onSandWordsWashed?: () => void;
+}
+
 export interface StoneSkipHudSnapshot {
   equipped: boolean;
   charging: boolean;
+  writing: boolean;
   statusPrompt: string;
 }
 
@@ -30,23 +36,30 @@ export class StoneSkippingSystem {
   private readonly camera: THREE.PerspectiveCamera;
   private readonly scene: SunsetBeachScene;
   private readonly audio: AdaptiveAudioEngine;
+  private readonly events: StoneSkipEvents;
 
   private readonly handPivot: THREE.Group;
   private readonly stoneGeo: THREE.CylinderGeometry;
   private readonly stoneMat: THREE.MeshLambertMaterial;
   private readonly activeStones: ActiveStone[] = [];
+  private readonly raycaster = new THREE.Raycaster();
+  private readonly centerNdc = new THREE.Vector2(0, 0);
 
   private charging = false;
   private charge = 0;
+  private lastWriteHit: THREE.Vector3 | null = null;
+  private writeSoundAccum = 0;
 
   constructor(
     camera: THREE.PerspectiveCamera,
     scene: SunsetBeachScene,
-    audio: AdaptiveAudioEngine
+    audio: AdaptiveAudioEngine,
+    events: StoneSkipEvents = {}
   ) {
     this.camera = camera;
     this.scene = scene;
     this.audio = audio;
+    this.events = events;
 
     this.stoneGeo = new THREE.CylinderGeometry(0.055, 0.06, 0.022, 7);
     this.stoneMat = applyPS1VertexSnap(
@@ -88,11 +101,51 @@ export class StoneSkippingSystem {
       this.audio.playUiClick();
     }
 
-    // Auto-ready pebble if player clicks while facing out over the ocean near the tide line
+    // Auto-ready pebble if player clicks while facing out over the ocean (not looking down at wet sand)
     const forward = player.getForwardDirection(new THREE.Vector3());
-    const facingOcean = forward.z < -0.2;
+    const facingOcean = forward.z < -0.2 && forward.y > -0.32;
 
-    if (!this.equipped && input.primaryPressed && facingOcean && player.lastWalkable.nearWater) {
+    // Check whether player is aiming down at the wet sand writing patch (when pebble is NOT equipped)
+    let sandWriteHit: THREE.Vector3 | null = null;
+    if (!this.equipped && !player.isSitting()) {
+      this.raycaster.setFromCamera(this.centerNdc, this.camera);
+      const hits = this.raycaster.intersectObject(this.scene.sandWritingMesh, false);
+      if (hits.length > 0 && hits[0].distance < 4.6) {
+        sandWriteHit = hits[0].point;
+      }
+    }
+
+    let writingNow = false;
+    if (!this.equipped && sandWriteHit && input.primaryHeld) {
+      writingNow = true;
+      if (this.lastWriteHit) {
+        const moved = this.scene.traceSandWriting(
+          this.lastWriteHit.x,
+          this.lastWriteHit.z,
+          sandWriteHit.x,
+          sandWriteHit.z
+        );
+        if (moved > 0.01) {
+          this.writeSoundAccum += moved;
+          if (this.writeSoundAccum > 0.2) {
+            this.writeSoundAccum = 0;
+            this.audio.playSandRakeStroke(0.35);
+          }
+        }
+      } else {
+        this.scene.traceSandWriting(
+          sandWriteHit.x - 0.04,
+          sandWriteHit.z,
+          sandWriteHit.x + 0.04,
+          sandWriteHit.z
+        );
+      }
+      this.lastWriteHit = sandWriteHit.clone();
+    } else {
+      this.lastWriteHit = null;
+    }
+
+    if (!this.equipped && !sandWriteHit && input.primaryPressed && facingOcean && player.lastWalkable.nearWater) {
       this.equipped = true;
       this.handPivot.visible = true;
       this.audio.playUiClick();
@@ -147,6 +200,9 @@ export class StoneSkippingSystem {
           if (st.pos.z < 1.2) {
             this.scene.spawnWaterRipple(st.pos.x, st.pos.z, 0.75);
             this.audio.playBobberPlop();
+            if (st.bounceIndex >= 2) {
+              this.events.onGoodSkip?.(st.bounceIndex, st.pos.clone());
+            }
           }
           this.scene.scene.remove(st.mesh);
           this.activeStones.splice(i, 1);
@@ -156,10 +212,13 @@ export class StoneSkippingSystem {
 
     let statusPrompt = '';
     if (!this.equipped) {
-      statusPrompt =
-        facingOcean && player.lastWalkable.nearWater
-          ? '[F] Hold flat beach stone  ·  [Click] Skip across the waves'
-          : '';
+      if (writingNow) {
+        statusPrompt = 'Tracing letters in the wet sand... (the next wave will take them)';
+      } else if (sandWriteHit) {
+        statusPrompt = 'Hold [Click] to write in the wet sand  ·  [F] Hold flat beach stone';
+      } else if (facingOcean && player.lastWalkable.nearWater) {
+        statusPrompt = '[F] Hold flat beach stone  ·  [Click] Skip across the waves';
+      }
     } else if (this.charging) {
       statusPrompt = `Winding up flat stone... ${Math.round(this.charge * 100)}% (Release to skip!)`;
     } else {
@@ -169,6 +228,7 @@ export class StoneSkippingSystem {
     return {
       equipped: this.equipped,
       charging: this.charging,
+      writing: writingNow,
       statusPrompt,
     };
   }

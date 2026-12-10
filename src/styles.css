@@ -310,6 +310,16 @@ body,
   padding: 0 10px;
 }
 
+.cassette-name {
+  font-family: 'Segoe Print', 'Bradley Hand', 'Comic Sans MS', cursive;
+  font-size: 13px;
+  letter-spacing: 0.32em;
+  color: rgba(214, 222, 236, 0.78);
+  text-shadow: 0 0 4px rgba(120, 150, 190, 0.55);
+  filter: blur(0.3px);
+  margin-bottom: 4px;
+}
+
 .cassette-title {
   font-size: 11px;
   letter-spacing: 0.12em;
@@ -597,6 +607,46 @@ body,
 
 .relic-row.found:hover {
   background: rgba(241, 168, 89, 0.12);
+}
+
+.tape-section-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.tape-side-btn {
+  font: inherit;
+  font-size: 9px;
+  letter-spacing: 0.14em;
+  padding: 4px 8px;
+  color: var(--amber-soft);
+  background: rgba(18, 22, 30, 0.8);
+  border: 1px solid rgba(241, 168, 89, 0.34);
+  cursor: pointer;
+}
+
+.tape-side-btn:hover {
+  background: rgba(241, 168, 89, 0.14);
+}
+
+.relic-row-track {
+  font-size: 10px;
+  color: var(--amber-soft);
+  margin-right: 8px;
+  min-width: 18px;
+}
+
+.relic-row-main {
+  display: flex;
+  align-items: center;
+}
+
+.relic-row-place {
+  font-size: 8px;
+  letter-spacing: 0.12em;
+  color: rgba(180, 190, 202, 0.4);
+  margin-left: 8px;
 }
 
 .relic-row-name {

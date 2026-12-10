@@ -16,6 +16,7 @@ import { SnowStationScene } from './scenes/SnowStationScene';
 import { SunsetBeachScene } from './scenes/SunsetBeachScene';
 import { ZenGardenScene } from './scenes/ZenGardenScene';
 import { PocketTapeDeckUI } from './ui/PocketTapeDeckUI';
+import { KEEPSAKE_BY_RELIC, keepsakeWhisperLine } from './story/keepsakes';
 import { SandRakingSystem } from './zen/SandRakingSystem';
 
 class StillwaterApp {
@@ -46,6 +47,8 @@ class StillwaterApp {
   private readonly memory: MemoryStore;
   private readonly audio: AdaptiveAudioEngine;
   private readonly spotify: SpotifyPlayerService;
+  private spotifyDuckTimer: number | null = null;
+  private spotifyVolumeBeforeDuck = 0.85;
   private readonly inputManager: InputManager;
   private readonly lakeScene: DarkLakeScene;
   private readonly zenScene: ZenGardenScene;
@@ -287,9 +290,11 @@ class StillwaterApp {
       this.pipeline,
       {
         onRelicSurfaced: (relic, isNew) => {
+          const keepsake = KEEPSAKE_BY_RELIC[relic.id];
+          this.duckMusicForMemoryCue();
           this.tapeDeck.showWhisper(
             isNew ? `${relic.tag} · NEW MEMORY` : `${relic.tag} · ECHO`,
-            `"${relic.whisper}"`,
+            keepsake ? keepsakeWhisperLine(keepsake) : `"${relic.whisper}"`,
             8000
           );
         },
@@ -310,10 +315,15 @@ class StillwaterApp {
     // Pocket Tape Deck Sanctuary UI
     this.tapeDeck = new PocketTapeDeckUI(this.memory, this.audio, this.spotify, {
       onClose: () => this.closeTapeDeck(),
-      onReplayRelic: (relic) => {
+      onReplayKeepsake: (keepsake) => {
         this.pipeline.pulseMemoryGlitch(0.85);
-        this.audio.playRelicMemoryCue(relic.id);
-        this.tapeDeck.showWhisper(relic.tag, `"${relic.whisper}"`, 7200);
+        this.duckMusicForMemoryCue();
+        if (keepsake.relicId) {
+          this.audio.playRelicMemoryCue(keepsake.relicId);
+        } else {
+          this.audio.playBeachMemoryChime();
+        }
+        this.tapeDeck.showWhisper(keepsake.tag, keepsakeWhisperLine(keepsake), 7200);
       },
     });
 
@@ -730,6 +740,25 @@ class StillwaterApp {
     const line = notes[this.noteIndex % notes.length];
     this.noteIndex++;
     this.tapeDeck.showWhisper('DESK NOTEBOOK & POSTCARDS', line, 7600);
+  }
+
+  /**
+   * Keepsake memory cues play over whatever music is on. Spotify and local files
+   * dip for a few seconds so the cue is heard, then come back on their own.
+   */
+  private duckMusicForMemoryCue(seconds = 4.5): void {
+    this.audio.duckLocalMusic(seconds);
+    if (!this.spotify.getSnapshot().playing) return;
+    if (this.spotifyDuckTimer === null) {
+      this.spotifyVolumeBeforeDuck = this.spotify.getVolume();
+      this.spotify.setVolume(this.spotifyVolumeBeforeDuck * 0.35);
+    } else {
+      window.clearTimeout(this.spotifyDuckTimer);
+    }
+    this.spotifyDuckTimer = window.setTimeout(() => {
+      this.spotify.setVolume(this.spotifyVolumeBeforeDuck);
+      this.spotifyDuckTimer = null;
+    }, seconds * 1000);
   }
 
   private showNotice(text: string): void {

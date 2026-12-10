@@ -7,11 +7,13 @@ import type {
   TapePresetId,
   WorldShiftState,
 } from './types';
+import { KEEPSAKES, PLACES, type KeepsakeDefinition, type PlaceDefinition } from '../story/keepsakes';
 
 const STORAGE_KEY = 'stillwater_tape_memory_v1';
 
 interface PersistedData {
   discoveredRelics: RelicId[];
+  discoveredKeepsakes?: string[];
   fishCaught: number;
   totalCasts: number;
   atmosphere: AtmosphereSettings;
@@ -43,6 +45,7 @@ export type MemoryListener = () => void;
  */
 export class MemoryStore {
   private discoveredRelics = new Set<RelicId>();
+  private discoveredKeepsakes = new Set<string>();
   private fishCaught = 0;
   private totalCasts = 0;
   private atmosphere: AtmosphereSettings = structuredClone(DEFAULT_ATMOSPHERE);
@@ -75,6 +78,35 @@ export class MemoryStore {
       this.emit();
     }
     return isNew;
+  }
+
+  /** Whether a keepsake on the tape has been found (lake keepsakes use the relic save data). */
+  public hasKeepsake(k: KeepsakeDefinition): boolean {
+    return k.relicId ? this.discoveredRelics.has(k.relicId) : this.discoveredKeepsakes.has(k.id);
+  }
+
+  public discoverKeepsake(k: KeepsakeDefinition): boolean {
+    if (k.relicId) return this.discoverRelic(k.relicId);
+    if (this.discoveredKeepsakes.has(k.id)) return false;
+    this.discoveredKeepsakes.add(k.id);
+    this.save();
+    this.emit();
+    return true;
+  }
+
+  public getFoundTrackCount(): number {
+    return KEEPSAKES.filter((k) => this.hasKeepsake(k)).length;
+  }
+
+  /** A place is complete once every one of its tracks has a found keepsake. */
+  public isPlaceComplete(place: PlaceDefinition): boolean {
+    const found = KEEPSAKES.filter((k) => k.scene === place.scene && this.hasKeepsake(k)).length;
+    return found >= place.trackCount;
+  }
+
+  /** The soaked tape label: fragments of completed places are readable, the rest stays smeared. */
+  public getTapeLabel(): string {
+    return PLACES.map((p) => (this.isPlaceComplete(p) ? p.labelFragment : '~'.repeat(p.labelFragment.length))).join(' ');
   }
 
   public recordFishCaught(): void {
@@ -173,6 +205,7 @@ export class MemoryStore {
 
   public resetAllMemories(): void {
     this.discoveredRelics.clear();
+    this.discoveredKeepsakes.clear();
     this.fishCaught = 0;
     this.totalCasts = 0;
     this.save();
@@ -219,6 +252,11 @@ export class MemoryStore {
           this.discoveredRelics.add(id);
         }
       }
+      if (Array.isArray(parsed.discoveredKeepsakes)) {
+        for (const id of parsed.discoveredKeepsakes) {
+          this.discoveredKeepsakes.add(id);
+        }
+      }
       if (typeof parsed.fishCaught === 'number') {
         this.fishCaught = parsed.fishCaught;
       }
@@ -244,6 +282,7 @@ export class MemoryStore {
     try {
       const data: PersistedData = {
         discoveredRelics: Array.from(this.discoveredRelics),
+        discoveredKeepsakes: Array.from(this.discoveredKeepsakes),
         fishCaught: this.fishCaught,
         totalCasts: this.totalCasts,
         atmosphere: this.atmosphere,

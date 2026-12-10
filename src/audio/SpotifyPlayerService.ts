@@ -256,6 +256,10 @@ export class SpotifyPlayerService {
     });
   }
 
+  public getVolume(): number {
+    return this.volume;
+  }
+
   public setVolume(vol: number): void {
     this.volume = Math.max(0, Math.min(1, vol));
     if (this.player && this.snapshot.deviceReady) {

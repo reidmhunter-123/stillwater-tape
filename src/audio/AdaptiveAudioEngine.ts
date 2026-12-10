@@ -300,6 +300,17 @@ export class AdaptiveAudioEngine {
     }
   }
 
+  /** Briefly lowers a playing local audio file so a keepsake memory cue can be heard over it. */
+  public duckLocalMusic(seconds: number, depth = 0.35): void {
+    if (!this.ctx || !this.localGainNode) return;
+    const now = this.ctx.currentTime;
+    const full = this.mixer.music * 0.85;
+    const gain = this.localGainNode.gain;
+    gain.cancelScheduledValues(now);
+    gain.setTargetAtTime(full * depth, now, 0.25);
+    gain.setTargetAtTime(full, now + seconds, 0.8);
+  }
+
   public setExternalMusicPlaying(playing: boolean): void {
     if (this.externalMusicPlaying === playing) return;
     this.externalMusicPlaying = playing;

@@ -75,6 +75,7 @@
           <div class="cassette-window">
             <div class="reel reel-left" id="reel-left"></div>
             <div class="cassette-label">
+              <div class="cassette-name" id="cassette-name" title="The ink has run. Some of it is coming back.">~ ~ ~ ~</div>
               <div class="cassette-title" id="cassette-label-title">TAPE 01 — TWIN PEAKS NOIR</div>
               <div class="cassette-status" id="cassette-status">62 BPM · F MINOR DREAM-JAZZ</div>
             </div>
@@ -235,9 +236,12 @@
             <div class="stems-grid" id="stems-grid"></div>
           </div>
 
-          <!-- Recovered Memory Relics Shelf -->
+          <!-- The Tape: keepsakes found across every place, Side A / Side B -->
           <div class="deck-section">
-            <div class="section-label"><span id="relic-section-label">RECOVERED MEMORIES</span> (<span id="relic-count">0/6</span>)</div>
+            <div class="section-label tape-section-head">
+              <span>THE TAPE (<span id="relic-count">0/24</span>)</span>
+              <button id="tape-side-btn" class="tape-side-btn" type="button" title="Flip the cassette">SIDE A · 1–12</button>
+            </div>
             <div class="relic-list" id="relic-list"></div>
           </div>
 

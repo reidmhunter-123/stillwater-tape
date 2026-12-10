@@ -3,12 +3,18 @@ import type { SpotifyPlayerService } from '../audio/SpotifyPlayerService';
 import type { MemoryStore } from '../core/MemoryStore';
 import type {
   MusicSourceMode,
-  RelicDefinition,
   ResolutionPreset,
   SceneId,
   TapePresetId,
 } from '../core/types';
-import { RELIC_CATALOG } from '../fishing/catalog';
+import {
+  TRACK_COUNT,
+  TRACKS_PER_SIDE,
+  keepsakeForTrack,
+  placeForTrack,
+  type KeepsakeDefinition,
+  type TapeSide,
+} from '../story/keepsakes';
 
 const RES_ORDER: ResolutionPreset[] = ['ultra', 'classic', 'dream'];
 const RES_LABELS: Record<ResolutionPreset, string> = {
@@ -19,7 +25,7 @@ const RES_LABELS: Record<ResolutionPreset, string> = {
 
 export interface TapeDeckCallbacks {
   onClose: () => void;
-  onReplayRelic: (relic: RelicDefinition) => void;
+  onReplayKeepsake: (keepsake: KeepsakeDefinition) => void;
 }
 
 /**
@@ -36,6 +42,8 @@ export class PocketTapeDeckUI {
 
   private readonly deckEl = document.getElementById('tape-deck')!;
   private readonly closeBtn = document.getElementById('deck-close-btn')!;
+  private readonly cassetteNameEl = document.getElementById('cassette-name');
+  private readonly tapeSideBtn = document.getElementById('tape-side-btn');
   private readonly cassetteTitleEl = document.getElementById('cassette-label-title')!;
   private readonly cassetteStatusEl = document.getElementById('cassette-status')!;
   private readonly sceneSwitcher = document.getElementById('scene-switcher');
@@ -102,7 +110,6 @@ export class PocketTapeDeckUI {
   private readonly valHiss = document.getElementById('val-hiss')!;
 
   private readonly stemsGrid = document.getElementById('stems-grid')!;
-  private readonly relicSectionLabel = document.getElementById('relic-section-label');
   private readonly relicList = document.getElementById('relic-list')!;
   private readonly relicCount = document.getElementById('relic-count')!;
   private readonly deckSceneStat = document.getElementById('deck-scene-stat');
@@ -115,6 +122,7 @@ export class PocketTapeDeckUI {
 
   private open = false;
   private sourceMode: MusicSourceMode = 'builtin';
+  private tapeSide: TapeSide = 'A';
   private lastPlaylistCount = -1;
 
   constructor(
@@ -302,11 +310,6 @@ export class PocketTapeDeckUI {
               : 'LAKE, PINES & CABIN';
     }
 
-    if (this.relicSectionLabel) {
-      this.relicSectionLabel.textContent =
-        atmo.activeScene === 'dark-lake' ? 'RECOVERED MEMORIES' : 'TAPE 01 LAKE MEMORIES';
-    }
-
     if (this.deckSceneStat) {
       if (atmo.activeScene === 'zen-garden') {
         this.deckSceneStat.innerHTML = 'SCENE: <strong>ZEN COURTYARD</strong>';
@@ -374,33 +377,59 @@ export class PocketTapeDeckUI {
       this.stemsGrid.appendChild(pill);
     }
 
-    // Only show Dark Lake Fishing Memories shelf while on Scene 01 (Dark Lake)
-    const relicSection = this.relicList.closest('.deck-section');
-    relicSection?.classList.toggle('hidden', atmo.activeScene !== 'dark-lake');
+    this.renderTape();
+  }
 
-    // Memory relics shelf
-    const discovered = this.memory.getDiscoveredRelics();
-    this.relicCount.textContent = `${discovered.length}/${RELIC_CATALOG.length}`;
+  /** The keepsake tape: soaked label, Side A / Side B flip, and 12 tracks per side. */
+  private renderTape(): void {
+    if (this.cassetteNameEl) {
+      this.cassetteNameEl.textContent = this.memory.getTapeLabel();
+    }
+    if (this.tapeSideBtn) {
+      this.tapeSideBtn.textContent =
+        this.tapeSide === 'A' ? `SIDE A · 1–${TRACKS_PER_SIDE}` : `SIDE B · ${TRACKS_PER_SIDE + 1}–${TRACK_COUNT}`;
+    }
 
+    this.relicCount.textContent = `${this.memory.getFoundTrackCount()}/${TRACK_COUNT}`;
+
+    const first = this.tapeSide === 'A' ? 1 : TRACKS_PER_SIDE + 1;
     this.relicList.innerHTML = '';
-    for (const relic of RELIC_CATALOG) {
-      const found = this.memory.hasRelic(relic.id);
+    for (let track = first; track < first + TRACKS_PER_SIDE; track++) {
+      const keepsake = keepsakeForTrack(track);
+      const found = keepsake ? this.memory.hasKeepsake(keepsake) : false;
+      const place = placeForTrack(track);
+
       const row = document.createElement('div');
       row.className = `relic-row ${found ? 'found' : 'locked'}`;
 
+      const main = document.createElement('span');
+      main.className = 'relic-row-main';
+
+      const num = document.createElement('span');
+      num.className = 'relic-row-track';
+      num.textContent = String(track).padStart(2, '0');
+
       const name = document.createElement('span');
       name.className = 'relic-row-name';
-      name.textContent = found ? relic.name : '??? · Submerged';
+      name.textContent = found && keepsake ? keepsake.name : '· · · tape hiss · · ·';
+
+      main.append(num, name);
+      if (place) {
+        const placeEl = document.createElement('span');
+        placeEl.className = 'relic-row-place';
+        placeEl.textContent = place.label;
+        main.appendChild(placeEl);
+      }
 
       const tag = document.createElement('span');
       tag.className = 'relic-row-tag';
-      tag.textContent = found ? 'REPLAY ▸' : 'LOCKED';
+      tag.textContent = found ? 'PLAY ▸' : '';
 
-      row.append(name, tag);
-      if (found) {
-        row.title = relic.shiftNote;
+      row.append(main, tag);
+      if (found && keepsake) {
+        row.title = keepsake.tag;
         row.addEventListener('click', () => {
-          this.callbacks.onReplayRelic(relic);
+          this.callbacks.onReplayKeepsake(keepsake);
         });
       }
       this.relicList.appendChild(row);
@@ -429,6 +458,12 @@ export class PocketTapeDeckUI {
   }
 
   private bindEvents(): void {
+    this.tapeSideBtn?.addEventListener('click', () => {
+      this.audio.playUiClick();
+      this.tapeSide = this.tapeSide === 'A' ? 'B' : 'A';
+      this.renderTape();
+    });
+
     this.closeBtn.addEventListener('click', () => {
       this.audio.playUiClick();
       this.callbacks.onClose();

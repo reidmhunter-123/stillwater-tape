@@ -65,8 +65,8 @@ body,
 /* Top-left VHS Camcorder HUD */
 #vhs-hud {
   position: fixed;
-  top: 18px;
-  left: 22px;
+  top: calc(18px + env(safe-area-inset-top, 0px));
+  left: calc(22px + env(safe-area-inset-left, 0px));
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -789,7 +789,7 @@ body.touch-mode #corner-hints {
 
 #touch-controls {
   position: fixed;
-  right: 14px;
+  right: calc(14px + env(safe-area-inset-right, 0px));
   bottom: calc(14px + env(safe-area-inset-bottom, 0px));
   display: grid;
   grid-template-columns: repeat(2, 64px);

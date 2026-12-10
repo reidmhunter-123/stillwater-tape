@@ -141,6 +141,26 @@ class StillwaterApp {
           this.showNotice('Sitting in the cabin armchair. Press [ESC] to free mouse for side-monitor view.');
         }
       },
+      onInteractFiresideSit: (seatPos, facingYaw, facingPitch) => {
+        const sat = this.player.toggleSit(seatPos, facingYaw, facingPitch);
+        this.audio.playUiClick();
+        if (sat) {
+          this.showNotice(
+            'Seated by the fireplace. [E] on the fire to stoke it · [ESC] free mouse · [H] hide HUD.'
+          );
+        }
+      },
+      onInteractFireplace: (mode, level) => {
+        this.audio.setFireLevel(level);
+        this.audio.playFireplaceStoke(mode);
+        const notices = {
+          warm: 'Lit the cabin hearth — warm crackling flames settle over the logs.',
+          roaring: 'Stoked the firewood — a bright roaring fire warms the cabin.',
+          embers: 'Banked the fire down to quiet, glowing late-night embers.',
+          out: 'Damped the hearth down to warm ash. Press [E] anytime to light it again.',
+        };
+        this.showNotice(notices[mode]);
+      },
       onInteractCabinRadio: () => this.handleCabinRadio(),
       onInteractCabinNote: () => this.handleCabinNote(),
       onInteractCabinLamp: (lit) => {
@@ -1349,6 +1369,7 @@ class StillwaterApp {
         this.player.update(dt, this.elapsed, input, activeScene);
         if (this.activeSceneId === 'dark-lake') {
           this.audio.setIndoors(Boolean(this.player.lastWalkable.insideCabin));
+          this.lakeScene.setFiresideSeatAvailable(!this.player.isSitting());
         }
 
         const nearestInteract = this.findNearestInteractable();

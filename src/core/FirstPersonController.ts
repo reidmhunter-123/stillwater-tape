@@ -73,7 +73,7 @@ export class FirstPersonController {
     return this.sitting;
   }
 
-  public toggleSit(anchor: THREE.Vector3, facingYaw: number): boolean {
+  public toggleSit(anchor: THREE.Vector3, facingYaw: number, facingPitch?: number): boolean {
     if (this.sitting) {
       this.sitting = false;
       this.position.copy(this.standReturnPos);
@@ -84,6 +84,9 @@ export class FirstPersonController {
     this.sitting = true;
     this.velocity.set(0, 0);
     this.yaw = facingYaw;
+    if (facingPitch !== undefined) {
+      this.pitch = facingPitch;
+    }
     return true;
   }
 

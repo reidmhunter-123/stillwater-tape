@@ -211,6 +211,7 @@ export class AdaptiveAudioEngine {
   private mixer: MixerSettings = { music: 0.85, ambience: 0.8, rain: 0.7, hiss: 0.45 };
   private fishingFocus = 0; // 0 exploring -> 1 casting/waiting (warms filter subtly)
   private indoors = false;
+  private fireLevel = 1.0;
   private worldShift: WorldShiftState = {
     discoveredCount: 0,
     totalTracksFound: 0,
@@ -485,9 +486,20 @@ export class AdaptiveAudioEngine {
     const now = this.ctx.currentTime;
     // Inside the cabin, rain sounds softly muffled on the cedar roof and cozy hearth warmth rises
     this.rainMuffleFilter.frequency.setTargetAtTime(indoors ? 720 : 6500, now, 0.55);
-    this.fireGain.gain.setTargetAtTime(indoors ? 0.24 : 0.035, now, 0.6);
+    this.applyFireGain(now, 0.6);
     const radioBase = 420 + this.worldShift.radioClarity * 620;
     this.cabinFilter.frequency.setTargetAtTime(indoors ? radioBase * 1.9 : radioBase, now, 0.55);
+  }
+
+  public setFireLevel(level: number): void {
+    this.fireLevel = Math.max(0, Math.min(1.8, level));
+    if (!this.started || !this.ctx || this.activeSceneId !== 'dark-lake') return;
+    this.applyFireGain(this.ctx.currentTime, 0.45);
+  }
+
+  private applyFireGain(now: number, timeConst: number): void {
+    const base = this.indoors ? 0.24 : 0.035;
+    this.fireGain.gain.setTargetAtTime(base * this.fireLevel, now, timeConst);
   }
 
   public applyWorldShift(shift: WorldShiftState): void {
@@ -956,6 +968,44 @@ export class AdaptiveAudioEngine {
     g.connect(this.foleyBus);
     g.connect(this.reverbSend);
     src.start(now, Math.random() * 1.5, 0.7);
+  }
+
+  public playFireplaceStoke(mode: 'warm' | 'roaring' | 'embers' | 'out'): void {
+    if (!this.started || !this.ctx) return;
+    const now = this.ctx.currentTime;
+
+    if (mode === 'warm') {
+      // Match strike + gentle hearth flame catch
+      this.playShortNoiseBurst(now, 3100, 0.22, 0.16);
+      this.playShortNoiseBurst(now + 0.16, 480, 0.35, 0.14);
+      this.playShortNoiseBurst(now + 0.34, 2400, 0.035, 0.09);
+    } else if (mode === 'roaring') {
+      // Wooden log poke thud + lively flare-up whoosh + bright spark pops
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(118, now);
+      osc.frequency.exponentialRampToValueAtTime(52, now + 0.11);
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(0.22, now + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0008, now + 0.13);
+      osc.connect(g);
+      g.connect(this.foleyBus);
+      osc.start(now);
+      osc.stop(now + 0.15);
+
+      this.playShortNoiseBurst(now + 0.08, 420, 0.48, 0.18);
+      this.playShortNoiseBurst(now + 0.14, 2800, 0.028, 0.12);
+      this.playShortNoiseBurst(now + 0.26, 3400, 0.025, 0.11);
+      this.playShortNoiseBurst(now + 0.42, 2100, 0.03, 0.09);
+    } else if (mode === 'embers') {
+      // Soft log settle + gentle low ember sigh
+      this.playShortNoiseBurst(now, 320, 0.28, 0.11);
+      this.playShortNoiseBurst(now + 0.12, 1950, 0.03, 0.06);
+    } else {
+      // Soft muted ash damp
+      this.playShortNoiseBurst(now, 260, 0.32, 0.1);
+    }
   }
 
   public playDawnResolution(): void {
@@ -1699,26 +1749,32 @@ export class AdaptiveAudioEngine {
       }
       return;
     }
-    if (this.activeSceneId !== 'dark-lake' || !this.indoors) {
+    if (this.activeSceneId !== 'dark-lake' || !this.indoors || this.fireLevel < 0.05) {
       return;
     }
-    if (Math.random() > 0.48) return;
+    const crackleChance = Math.min(0.82, 0.32 + this.fireLevel * 0.26);
+    if (Math.random() > crackleChance) return;
     const now = this.ctx.currentTime + Math.random() * 0.15;
     const src = this.ctx.createBufferSource();
     src.buffer = this.whiteNoiseBuffer;
     const f = this.ctx.createBiquadFilter();
     f.type = 'bandpass';
-    f.frequency.value = 1800 + Math.random() * 2400;
-    f.Q.value = 3.5;
+    const isDeepLogPop = this.fireLevel >= 1.2 && Math.random() < 0.25;
+    f.frequency.value = isDeepLogPop ? 620 + Math.random() * 480 : 1800 + Math.random() * 2400;
+    f.Q.value = isDeepLogPop ? 2.2 : 3.5;
     const g = this.ctx.createGain();
-    const peak = (0.045 + Math.random() * 0.065) * this.mixer.ambience;
+    const levelScale = 0.45 + this.fireLevel * 0.58;
+    const peak = (0.045 + Math.random() * 0.065) * levelScale * this.mixer.ambience;
     g.gain.setValueAtTime(0.0005, now);
     g.gain.linearRampToValueAtTime(peak, now + 0.003);
-    g.gain.exponentialRampToValueAtTime(0.0004, now + 0.018 + Math.random() * 0.022);
+    g.gain.exponentialRampToValueAtTime(
+      0.0004,
+      now + (isDeepLogPop ? 0.045 : 0.018) + Math.random() * 0.025
+    );
     src.connect(f);
     f.connect(g);
     g.connect(this.cabinPanner);
-    src.start(now, Math.random() * 2, 0.06);
+    src.start(now, Math.random() * 2, 0.08);
   }
 
   private scheduleAhead(): void {

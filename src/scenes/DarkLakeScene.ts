@@ -235,6 +235,8 @@ interface MistWisp {
   phase: number;
 }
 
+export type FireplaceMode = 'warm' | 'roaring' | 'embers' | 'out';
+
 export interface DarkLakeCallbacks {
   onInteractSit: () => void;
   onInteractBucket: () => void;
@@ -242,6 +244,8 @@ export interface DarkLakeCallbacks {
   onInteractCabinDoor: () => void;
   onInteractLantern: () => void;
   onInteractCabinChair: (seatPos: THREE.Vector3, facingYaw: number) => void;
+  onInteractFiresideSit: (seatPos: THREE.Vector3, facingYaw: number, facingPitch: number) => void;
+  onInteractFireplace: (mode: FireplaceMode, level: number) => void;
   onInteractCabinRadio: () => void;
   onInteractCabinNote: () => void;
   onInteractCabinLamp: (lit: boolean) => void;
@@ -292,6 +296,7 @@ export class DarkLakeScene implements LiminalScene {
   private readonly cabinLight: THREE.PointLight;
   private readonly cabinInteriorLight: THREE.PointLight;
   private readonly cabinEmberLight: THREE.PointLight;
+  private readonly coalBedMat: THREE.MeshBasicMaterial;
   private readonly fireFlames: { mesh: THREE.Mesh; baseScale: THREE.Vector3; baseY: number; phase: number; speed: number }[] = [];
   private readonly fireSparks: { mesh: THREE.Mesh; life: number; maxLife: number; vx: number; vy: number; vz: number }[] = [];
   private readonly cabinLampShadeMat: THREE.MeshBasicMaterial;
@@ -299,9 +304,19 @@ export class DarkLakeScene implements LiminalScene {
   private readonly cabinDoorPivot: THREE.Group;
   private readonly cabinDoorInteractable: InteractableTarget;
   private readonly cabinRadioInteractable: InteractableTarget;
+  private readonly cabinFireplaceInteractable: InteractableTarget;
+  private readonly cabinFiresideSeatInteractable: InteractableTarget;
   private readonly cabinRelicShelf: THREE.Group;
   private readonly secondMugGroup: THREE.Group;
   private readonly cabinSeatWorldPos = new THREE.Vector3();
+  private readonly firesideSeatWorldPos = new THREE.Vector3();
+  private readonly firesideFireWorldPos = new THREE.Vector3();
+  private fireplaceMode: FireplaceMode = 'warm';
+  private fireIntensityTarget = 1.0;
+  private fireIntensityCurrent = 1.0;
+  private readonly coalColorOut = new THREE.Color(0x221714);
+  private readonly coalColorWarm = new THREE.Color(0xd83f12);
+  private readonly coalColorRoaring = new THREE.Color(0xff7224);
   private readonly dockLanternGroup: THREE.Group;
   private readonly dockLanternLight: THREE.PointLight;
   private readonly distantLightMesh: THREE.Mesh;
@@ -442,12 +457,15 @@ export class DarkLakeScene implements LiminalScene {
     this.cabinLight = cabinRefs.windowLight;
     this.cabinInteriorLight = cabinRefs.interiorLight;
     this.cabinEmberLight = cabinRefs.emberLight;
+    this.coalBedMat = cabinRefs.coalBedMat;
     this.cabinLampShadeMat = cabinRefs.lampShadeMat;
     this.cabinWindowMat = cabinRefs.windowMat;
     this.cabinDoorPivot = cabinRefs.doorPivot;
     this.cabinRelicShelf = cabinRefs.relicShelf;
     this.secondMugGroup = cabinRefs.secondMugGroup;
     this.cabinSeatWorldPos.copy(cabinRefs.chairSeatPos);
+    this.firesideSeatWorldPos.copy(cabinRefs.firesideSeatPos);
+    this.firesideFireWorldPos.copy(cabinRefs.fireplaceWorldPos);
 
     // 7. Surrounding silhouetted Pacific Northwest pines & mossy boulders
     this.buildPineForest();
@@ -593,6 +611,31 @@ export class DarkLakeScene implements LiminalScene {
           this.cabinLampLit = !this.cabinLampLit;
           callbacks.onInteractCabinLamp(this.cabinLampLit);
         },
+      },
+      {
+        id: 'cabin-fireplace',
+        label: '[E] Stoke fireplace (Crackling → Roaring)',
+        sublabel: 'Stone hearth with glowing firewood',
+        position: cabinRefs.fireplaceWorldPos,
+        radius: 2.7,
+        onInteract: () => {
+          const { mode, level } = this.cycleFireplaceMode();
+          callbacks.onInteractFireplace(mode, level);
+        },
+      },
+      {
+        id: 'cabin-fireside-seat',
+        label: '[E] Sit by the fireplace',
+        sublabel: 'Settle in front of the warm hearth',
+        position: cabinRefs.firesideCushionPos,
+        radius: 1.9,
+        onInteract: () => {
+          const lookFireYaw = Math.atan2(
+            -(this.firesideFireWorldPos.x - this.firesideSeatWorldPos.x),
+            -(this.firesideFireWorldPos.z - this.firesideSeatWorldPos.z)
+          );
+          callbacks.onInteractFiresideSit(this.firesideSeatWorldPos.clone(), lookFireYaw, -0.16);
+        },
       }
     );
     this.rowboatInteractable = {
@@ -614,6 +657,8 @@ export class DarkLakeScene implements LiminalScene {
     this.interactables.push(this.rowboatInteractable, this.morningInteractable);
     this.cabinDoorInteractable = this.interactables.find((i) => i.id === 'cabin-door')!;
     this.cabinRadioInteractable = this.interactables.find((i) => i.id === 'cabin-radio')!;
+    this.cabinFireplaceInteractable = this.interactables.find((i) => i.id === 'cabin-fireplace')!;
+    this.cabinFiresideSeatInteractable = this.interactables.find((i) => i.id === 'cabin-fireside-seat')!;
   }
 
   public getSpawnPoint(): { position: THREE.Vector3; yaw: number; pitch: number } {
@@ -694,6 +739,49 @@ export class DarkLakeScene implements LiminalScene {
     } else {
       this.cabinRadioInteractable.label = '[E] Tune vintage cabin radio';
     }
+  }
+
+  public setFiresideSeatAvailable(available: boolean): void {
+    this.cabinFiresideSeatInteractable.radius = available ? 1.9 : 0;
+  }
+
+  private cycleFireplaceMode(): { mode: FireplaceMode; level: number } {
+    const order: FireplaceMode[] = ['warm', 'roaring', 'embers', 'out'];
+    const next = order[(order.indexOf(this.fireplaceMode) + 1) % order.length];
+    this.fireplaceMode = next;
+    const levels: Record<FireplaceMode, number> = {
+      warm: 1.0,
+      roaring: 1.55,
+      embers: 0.28,
+      out: 0.0,
+    };
+    this.fireIntensityTarget = levels[next];
+
+    const labels: Record<FireplaceMode, string> = {
+      warm: '[E] Stoke fireplace (Crackling → Roaring)',
+      roaring: '[E] Bank fireplace to low embers',
+      embers: '[E] Dampen fireplace embers',
+      out: '[E] Light the cabin fireplace',
+    };
+    this.cabinFireplaceInteractable.label = labels[next];
+
+    // Burst lively rising sparks upward when stoking or re-lighting the hearth
+    if (next === 'roaring' || next === 'warm') {
+      for (const sp of this.fireSparks) {
+        sp.life = Math.random() * 0.25;
+        sp.maxLife = 0.75 + Math.random() * 1.1;
+        sp.mesh.position.set(
+          -0.65 + (Math.random() - 0.5) * 0.45,
+          0.78 + Math.random() * 0.14,
+          -1.82 + (Math.random() - 0.5) * 0.24
+        );
+        sp.vx = (Math.random() - 0.5) * 0.28;
+        sp.vy = (next === 'roaring' ? 0.72 : 0.48) + Math.random() * 0.55;
+        sp.vz = (Math.random() - 0.5) * 0.22;
+      }
+    }
+
+    return { mode: next, level: this.fireIntensityTarget };
   }
 
   /**
@@ -1028,50 +1116,65 @@ export class DarkLakeScene implements LiminalScene {
     this.cabinLight.intensity = 5.4 * cabinFlicker;
     this.cabinInteriorLight.intensity = 5.8 * cabinFlicker;
 
-    // Dynamic organic dancing fireplace light, flames & rising spark embers
+    // Dynamic organic dancing fireplace light, flames, glowing coal bed & rising spark embers
+    this.fireIntensityCurrent += (this.fireIntensityTarget - this.fireIntensityCurrent) * Math.min(1, dt * 2.4);
+    const fLevel = this.fireIntensityCurrent;
     const fireDance =
       1.0 +
-      Math.sin(elapsed * 7.4) * 0.16 +
+      Math.sin(elapsed * (6.2 + fLevel * 1.4)) * 0.16 +
       Math.sin(elapsed * 13.7) * 0.11 +
       Math.cos(elapsed * 21.3) * 0.07;
-    this.cabinEmberLight.intensity = 3.6 * fireDance;
-    this.cabinEmberLight.position.x = -0.65 + Math.sin(elapsed * 9.5) * 0.04;
-    this.cabinEmberLight.position.y = 1.05 + Math.cos(elapsed * 11.2) * 0.035;
+    this.cabinEmberLight.intensity = 3.6 * fLevel * fireDance;
+    this.cabinEmberLight.position.x = -0.65 + Math.sin(elapsed * 9.5) * 0.04 * Math.min(1.2, fLevel);
+    this.cabinEmberLight.position.y = 1.05 + Math.cos(elapsed * 11.2) * 0.035 * Math.min(1.2, fLevel);
 
+    if (fLevel <= 1.0) {
+      this.coalBedMat.color.copy(this.coalColorOut).lerp(this.coalColorWarm, fLevel);
+    } else {
+      this.coalBedMat.color.copy(this.coalColorWarm).lerp(this.coalColorRoaring, Math.min(1, (fLevel - 1.0) / 0.55));
+    }
+
+    const flameAmp = Math.max(0, (fLevel - 0.12) / 0.88);
     for (const f of this.fireFlames) {
-      const t = elapsed * f.speed + f.phase;
-      const stretchY = 0.78 + Math.sin(t) * 0.24 + Math.cos(t * 2.1) * 0.12;
-      const squashXZ = 0.88 + Math.cos(t * 1.4) * 0.14;
+      f.mesh.visible = flameAmp > 0.02;
+      if (!f.mesh.visible) continue;
+      const t = elapsed * f.speed * (0.75 + fLevel * 0.25) + f.phase;
+      const stretchY = (0.78 + Math.sin(t) * 0.24 + Math.cos(t * 2.1) * 0.12) * (0.35 + flameAmp * 0.65);
+      const squashXZ = (0.88 + Math.cos(t * 1.4) * 0.14) * (0.55 + Math.min(1.25, flameAmp) * 0.45);
       f.mesh.scale.set(
         f.baseScale.x * squashXZ,
         f.baseScale.y * stretchY,
         f.baseScale.z * squashXZ
       );
-      f.mesh.position.y = f.baseY + (stretchY - 1) * 0.08;
+      f.mesh.position.y = f.baseY - (1 - Math.min(1, flameAmp)) * 0.16 + (stretchY - 1) * 0.08;
       f.mesh.rotation.z = Math.sin(t * 0.9) * 0.18;
       f.mesh.rotation.x = Math.cos(t * 1.1) * 0.12;
     }
 
-    for (const sp of this.fireSparks) {
+    const activeSparkCount = Math.round(this.fireSparks.length * Math.min(1, fLevel * 0.85));
+    for (let i = 0; i < this.fireSparks.length; i++) {
+      const sp = this.fireSparks[i];
+      sp.mesh.visible = i < activeSparkCount && fLevel > 0.08;
+      if (!sp.mesh.visible) continue;
       sp.life += dt;
       if (sp.life >= sp.maxLife) {
         sp.life = 0;
-        sp.maxLife = 0.9 + Math.random() * 1.3;
+        sp.maxLife = (0.9 + Math.random() * 1.3) / Math.max(0.6, fLevel * 0.8);
         sp.mesh.position.set(
           -0.65 + (Math.random() - 0.5) * 0.42,
           0.76 + Math.random() * 0.15,
           -1.82 + (Math.random() - 0.5) * 0.22
         );
-        sp.vx = (Math.random() - 0.5) * 0.16;
-        sp.vy = 0.42 + Math.random() * 0.48;
-        sp.vz = (Math.random() - 0.5) * 0.12;
+        sp.vx = (Math.random() - 0.5) * 0.16 * fLevel;
+        sp.vy = (0.42 + Math.random() * 0.48) * (0.65 + fLevel * 0.4);
+        sp.vz = (Math.random() - 0.5) * 0.12 * fLevel;
       } else {
         sp.mesh.position.x += (sp.vx + Math.sin(elapsed * 5 + sp.maxLife * 9) * 0.08) * dt;
         sp.mesh.position.y += sp.vy * dt;
         sp.mesh.position.z += sp.vz * dt;
       }
       const progress = sp.life / sp.maxLife;
-      const s = Math.max(0.01, (1 - progress) * 1.0);
+      const s = Math.max(0.01, (1 - progress) * Math.min(1.25, 0.7 + fLevel * 0.35));
       sp.mesh.scale.setScalar(s);
     }
 
@@ -1465,6 +1568,7 @@ export class DarkLakeScene implements LiminalScene {
     windowLight: THREE.PointLight;
     interiorLight: THREE.PointLight;
     emberLight: THREE.PointLight;
+    coalBedMat: THREE.MeshBasicMaterial;
     lampShadeMat: THREE.MeshBasicMaterial;
     windowMat: THREE.MeshBasicMaterial;
     doorPivot: THREE.Group;
@@ -1474,6 +1578,9 @@ export class DarkLakeScene implements LiminalScene {
     doorWorldPos: THREE.Vector3;
     chairWorldPos: THREE.Vector3;
     chairSeatPos: THREE.Vector3;
+    fireplaceWorldPos: THREE.Vector3;
+    firesideCushionPos: THREE.Vector3;
+    firesideSeatPos: THREE.Vector3;
     radioWorldPos: THREE.Vector3;
     noteWorldPos: THREE.Vector3;
     lampWorldPos: THREE.Vector3;
@@ -1750,13 +1857,32 @@ export class DarkLakeScene implements LiminalScene {
     }
 
     // Glowing red-orange coal bed
-    const coalBed = new THREE.Mesh(
-      new THREE.DodecahedronGeometry(0.22, 0),
-      new THREE.MeshBasicMaterial({ color: 0xd83f12 })
-    );
+    const coalBedMat = new THREE.MeshBasicMaterial({ color: 0xd83f12 });
+    const coalBed = new THREE.Mesh(new THREE.DodecahedronGeometry(0.22, 0), coalBedMat);
     coalBed.scale.set(1.7, 0.38, 0.95);
     coalBed.position.set(-0.65, 0.7, -1.82);
     cabin.add(coalBed);
+
+    // Cozy stacked split firewood logs beside the hearth + woven fireside cushion for sitting by the fire
+    const firewoodMat = applyPS1VertexSnap(new THREE.MeshLambertMaterial({ color: 0x5c4230 }));
+    const stackCoords: [number, number, number][] = [
+      [0.24, 0.54, -1.78],
+      [0.36, 0.54, -1.78],
+      [0.3, 0.63, -1.78],
+    ];
+    for (const [fx, fy, fz] of stackCoords) {
+      const fLog = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.06, 0.44, 6), firewoodMat);
+      fLog.rotation.x = Math.PI / 2;
+      fLog.position.set(fx, fy, fz);
+      cabin.add(fLog);
+    }
+
+    const firesideCushion = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.38, 0.42, 0.14, 9),
+      applyPS1VertexSnap(new THREE.MeshLambertMaterial({ color: 0x7c3424 }))
+    );
+    firesideCushion.position.set(-0.65, 0.54, -0.35);
+    cabin.add(firesideCushion);
 
     // Crisscrossed charred firewood logs
     const charredLogMat = applyPS1VertexSnap(new THREE.MeshLambertMaterial({ color: 0x261a14 }));
@@ -1842,6 +1968,13 @@ export class DarkLakeScene implements LiminalScene {
     chairGroup.getWorldPosition(chairWorldPos);
     const chairSeatPos = chairWorldPos.clone();
     chairSeatPos.y = this.porchTopY + 0.25;
+    const fireplaceWorldPos = new THREE.Vector3();
+    coalBed.getWorldPosition(fireplaceWorldPos);
+    fireplaceWorldPos.y += 0.28;
+    const firesideCushionPos = new THREE.Vector3();
+    firesideCushion.getWorldPosition(firesideCushionPos);
+    const firesideSeatPos = firesideCushionPos.clone();
+    firesideSeatPos.y = this.porchTopY;
     const radioWorldPos = new THREE.Vector3();
     radioBox.getWorldPosition(radioWorldPos);
     const noteWorldPos = new THREE.Vector3();
@@ -1853,6 +1986,7 @@ export class DarkLakeScene implements LiminalScene {
       windowLight,
       interiorLight,
       emberLight,
+      coalBedMat,
       lampShadeMat,
       windowMat,
       doorPivot,
@@ -1862,6 +1996,9 @@ export class DarkLakeScene implements LiminalScene {
       doorWorldPos,
       chairWorldPos,
       chairSeatPos,
+      fireplaceWorldPos,
+      firesideCushionPos,
+      firesideSeatPos,
       radioWorldPos,
       noteWorldPos,
       lampWorldPos,

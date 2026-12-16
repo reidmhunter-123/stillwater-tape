@@ -303,8 +303,8 @@ export class SnowStationScene implements LiminalScene {
     this.trainStubInteractable = {
       id: 'train-keepsake-stub',
       label: '[E] Pick up punched ticket stub',
-      sublabel: 'Resting on the south-east window table',
-      position: new THREE.Vector3(4.2, 1.44, -3.15),
+      sublabel: 'Resting beside the south-east window lamp',
+      position: new THREE.Vector3(4.06, 1.44, -3.32),
       radius: 0,
       onInteract: () => {
         if (!this.aboardTrain || this.hasTicketStub) return;
@@ -317,8 +317,8 @@ export class SnowStationScene implements LiminalScene {
     this.trainSpectaclesInteractable = {
       id: 'train-keepsake-spectacles',
       label: '[E] Pick up folded spectacles',
-      sublabel: 'Left neatly on the north-west window table',
-      position: new THREE.Vector3(-4.2, 1.44, -5.25),
+      sublabel: 'Left neatly beside the north-west window lamp',
+      position: new THREE.Vector3(-4.06, 1.44, -5.08),
       radius: 0,
       onInteract: () => {
         if (!this.aboardTrain || this.hasSpectacles) return;
@@ -331,8 +331,8 @@ export class SnowStationScene implements LiminalScene {
     this.trainFinalNoteInteractable = {
       id: 'train-keepsake-final',
       label: '[E] Read folded note on the train table',
-      sublabel: 'Warm paper waiting beneath the amber lamp',
-      position: new THREE.Vector3(4.2, 1.44, -5.25),
+      sublabel: 'Warm paper waiting beside the amber lamp',
+      position: new THREE.Vector3(4.06, 1.44, -5.08),
       radius: 0,
       onInteract: () => {
         if (!this.aboardTrain) return;
@@ -442,10 +442,10 @@ export class SnowStationScene implements LiminalScene {
   }
 
   public getSpawnPoint(): { position: THREE.Vector3; yaw: number; pitch: number } {
-    // Spawn on the snow-drifted approach facing the glowing timber platform, streetlamps & frosted tracks
+    // Spawn on the snow-drifted approach facing the east timber steps, glowing shelter & frosted tracks
     return {
-      position: new THREE.Vector3(0.4, 0.06, 5.2),
-      yaw: 0.06,
+      position: new THREE.Vector3(4.9, 0.06, 5.4),
+      yaw: 0.24,
       pitch: 0.02,
     };
   }
@@ -635,8 +635,33 @@ export class SnowStationScene implements LiminalScene {
     }
 
     // Platform + snowy pine approach yard (keep safely back from live steel tracks at z = -4.2!)
-    const x = Math.max(-9.2, Math.min(9.2, desired.x));
-    const z = Math.max(-2.05, Math.min(8.6, desired.z));
+    let x = Math.max(-9.2, Math.min(9.2, desired.x));
+    let z = Math.max(-2.05, Math.min(8.6, desired.z));
+
+    // Solid architectural collision: waiting shelter back & side walls + snowy payphone booth
+    const resolveBox = (minX: number, maxX: number, minZ: number, maxZ: number) => {
+      if (x > minX && x < maxX && z > minZ && z < maxZ) {
+        const dLeft = x - minX;
+        const dRight = maxX - x;
+        const dBack = z - minZ;
+        const dFront = maxZ - z;
+        const minPen = Math.min(dLeft, dRight, dBack, dFront);
+        if (minPen === dLeft) x = minX;
+        else if (minPen === dRight) x = maxX;
+        else if (minPen === dBack) z = minZ;
+        else z = maxZ;
+      }
+    };
+
+    for (let pass = 0; pass < 2; pass++) {
+      // Shelter back wall (prevents walking through the back of the station!)
+      resolveBox(-3.46, 3.46, 2.06, 2.78);
+      // Shelter west & east timber side walls
+      resolveBox(-3.46, -2.76, 0.16, 2.15);
+      resolveBox(2.76, 3.46, 0.16, 2.15);
+      // Snowy payphone booth enclosure
+      resolveBox(-8.1, -6.7, 0.76, 2.14);
+    }
 
     let surface: SurfaceType = 'snow';
     let elevation = 0.06;
@@ -645,8 +670,13 @@ export class SnowStationScene implements LiminalScene {
       // Snow-dusted timber station platform
       surface = Math.abs(x) < 4.2 && z > 0.2 ? 'wood' : 'snow';
       elevation = 0.62;
+    } else if (z < 3.55 && ((x >= 3.45 && x <= 6.85) || (x <= -3.45 && x >= -6.45))) {
+      // Wide snow-banked wooden stairs flanking the shelter up onto the open platform
+      surface = 'wood';
+      const t = (z - 2.45) / 1.1;
+      elevation = THREE.MathUtils.lerp(0.62, 0.06, t);
     } else if (z < 3.45) {
-      // Gentle snow-banked wooden steps leading from snowy yard up onto platform
+      // Gently sloped snowdrift bank along the far platform edge
       surface = 'snow';
       const t = (z - 2.45) / 1.0;
       elevation = THREE.MathUtils.lerp(0.62, 0.06, t);
@@ -688,13 +718,15 @@ export class SnowStationScene implements LiminalScene {
       this.ticketMesh.position.y = 1.38 + Math.sin(elapsed * 2.5) * 0.02;
     }
     if (this.trainStubMesh.visible) {
-      this.trainStubMesh.rotation.y = elapsed * 0.8;
+      this.trainStubMesh.rotation.y = elapsed * 0.85;
+      this.trainStubMesh.position.y = 1.43 + Math.sin(elapsed * 2.4) * 0.014;
     }
     if (this.trainSpectaclesMesh.visible) {
       this.trainSpectaclesMesh.rotation.y = elapsed * 0.7 + 1.0;
+      this.trainSpectaclesMesh.position.y = 1.43 + Math.sin(elapsed * 2.1 + 0.8) * 0.012;
     }
     if (this.trainFinalNoteMesh.visible) {
-      this.trainFinalNoteMesh.position.y = 1.42 + Math.sin(elapsed * 2.4) * 0.02;
+      this.trainFinalNoteMesh.position.y = 1.43 + Math.sin(elapsed * 2.4) * 0.016;
     }
 
     // Quiet-moment payphone ringing when an undiscovered voicemail is waiting on the platform
@@ -1079,11 +1111,13 @@ export class SnowStationScene implements LiminalScene {
     snowEdge.position.set(0, 0.635, 2.15);
     this.stationGroup.add(snowEdge);
 
-    // Wide wooden steps from snowy approach yard up onto platform
-    for (let s = 0; s < 3; s++) {
-      const step = new THREE.Mesh(new THREE.BoxGeometry(4.4, 0.18, 0.42), darkWoodMat);
-      step.position.set(0, 0.45 - s * 0.19, 2.75 + s * 0.34);
-      this.stationGroup.add(step);
+    // Two wide wooden stairways flanking the waiting shelter up onto the open platform
+    for (const [stairX, stairW] of [[5.1, 3.2], [-4.9, 2.8]] as const) {
+      for (let s = 0; s < 3; s++) {
+        const step = new THREE.Mesh(new THREE.BoxGeometry(stairW, 0.18, 0.42), darkWoodMat);
+        step.position.set(stairX, 0.45 - s * 0.19, 2.75 + s * 0.34);
+        this.stationGroup.add(step);
+      }
     }
 
     // ---- Glowing Timber Waiting Shelter & Ticket Window ----
@@ -1190,11 +1224,11 @@ export class SnowStationScene implements LiminalScene {
     boothGroup.add(boothBox, boothGlow, boothSnow, payphoneBoothLight);
     this.stationGroup.add(boothGroup);
 
-    // ---- Snow-Laden Pines framing the station clearing ----
+    // ---- Snow-Laden Pines framing the station clearing (kept cleanly outside the rail corridor!) ----
     const stationPineCoords: [number, number, number][] = [
-      [-13, 6, 1.2], [-9, 10.5, 1.35], [-4, 11.8, 1.15], [4.5, 11.2, 1.3],
-      [10, 9.5, 1.25], [14, 5.2, 1.35], [-14, -10, 1.4], [-6, -11.5, 1.3],
-      [3, -12.0, 1.25], [11, -10.5, 1.4], [-18, -1.5, 1.2], [18, -1.0, 1.25],
+      [-13, 6.2, 1.2], [-9, 10.5, 1.35], [-4, 11.8, 1.15], [4.5, 11.2, 1.3],
+      [10, 9.5, 1.25], [14, 5.6, 1.35], [-14, -11.2, 1.4], [-6, -11.8, 1.3],
+      [3, -12.2, 1.25], [11, -11.2, 1.4], [-18, 4.8, 1.2], [18, 5.0, 1.25],
     ];
     for (const [px, pz, sc] of stationPineCoords) {
       const tree = this.createSnowyPine(sc);
@@ -1326,13 +1360,13 @@ export class SnowStationScene implements LiminalScene {
       }
     }
 
-    // Small wooden window tables between facing booths
+    // Small wooden window tables between facing booths (lamps tucked near the glass so tabletops stay open!)
     for (const tx of [-4.2, 4.2]) {
       for (const zSide of [-1.05, 1.05]) {
-        const table = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.06, 0.52), woodInteriorMat);
+        const table = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.06, 0.56), woodInteriorMat);
         table.position.set(tx, 1.35, zSide);
-        const lamp = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.08, 0.16, 6), bulbMat);
-        lamp.position.set(tx, 1.46, zSide);
+        const lamp = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.07, 0.16, 6), bulbMat);
+        lamp.position.set(tx + (tx > 0 ? 0.18 : -0.18), 1.46, zSide * 1.14);
         coach.add(table, lamp);
       }
     }
@@ -1349,35 +1383,69 @@ export class SnowStationScene implements LiminalScene {
     foggedWindowMesh.position.set(0.95, 2.08, -1.32);
     coach.add(foggedWindowMesh);
 
-    // Keepsake props resting on the wooden window tables inside the coach
+    // Keepsake props resting clearly beside the warm lamps on the wooden window tables
+    const tableHaloMat = new THREE.MeshBasicMaterial({
+      color: 0xffd288,
+      transparent: true,
+      opacity: 0.42,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+
     const stubMesh = new THREE.Group();
     const stubCard = new THREE.Mesh(
-      new THREE.BoxGeometry(0.18, 0.014, 0.09),
-      new THREE.MeshBasicMaterial({ color: 0xffe4aa })
+      new THREE.BoxGeometry(0.24, 0.018, 0.12),
+      new THREE.MeshBasicMaterial({ color: 0xffe9b5 })
     );
-    stubMesh.add(stubCard);
-    stubMesh.position.set(4.2, 1.4, 1.05);
+    stubCard.rotation.x = 0.14;
+    const stubStripe = new THREE.Mesh(
+      new THREE.BoxGeometry(0.245, 0.02, 0.026),
+      new THREE.MeshBasicMaterial({ color: 0xb85038 })
+    );
+    stubStripe.position.z = -0.02;
+    stubStripe.rotation.x = 0.14;
+    const stubHalo = new THREE.Mesh(new THREE.RingGeometry(0.11, 0.16, 12), tableHaloMat);
+    stubHalo.rotation.x = -Math.PI / 2;
+    stubHalo.position.y = -0.035;
+    stubMesh.add(stubCard, stubStripe, stubHalo);
+    stubMesh.position.set(4.06, 1.43, 0.88);
     coach.add(stubMesh);
 
     const spectaclesMesh = new THREE.Group();
-    const rimMat = new THREE.MeshBasicMaterial({ color: 0xd8b878 });
-    const lensL = new THREE.Mesh(new THREE.TorusGeometry(0.045, 0.008, 4, 8), rimMat);
-    lensL.rotation.x = Math.PI / 2;
-    lensL.position.x = -0.055;
-    const lensR = new THREE.Mesh(new THREE.TorusGeometry(0.045, 0.008, 4, 8), rimMat);
-    lensR.rotation.x = Math.PI / 2;
-    lensR.position.x = 0.055;
-    spectaclesMesh.add(lensL, lensR);
-    spectaclesMesh.position.set(-4.2, 1.4, -1.05);
+    const rimMat = new THREE.MeshBasicMaterial({ color: 0xe6c47c });
+    const lensGlassMat = new THREE.MeshBasicMaterial({
+      color: 0xbfe2ff,
+      transparent: true,
+      opacity: 0.55,
+      side: THREE.DoubleSide,
+    });
+    for (const sx of [-0.062, 0.062]) {
+      const rim = new THREE.Mesh(new THREE.TorusGeometry(0.052, 0.009, 5, 10), rimMat);
+      rim.rotation.x = Math.PI / 2;
+      rim.position.x = sx;
+      const lens = new THREE.Mesh(new THREE.CircleGeometry(0.046, 10), lensGlassMat);
+      lens.rotation.x = -Math.PI / 2;
+      lens.position.x = sx;
+      spectaclesMesh.add(rim, lens);
+    }
+    const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.01, 0.01), rimMat);
+    const specHalo = new THREE.Mesh(new THREE.RingGeometry(0.11, 0.16, 12), tableHaloMat);
+    specHalo.rotation.x = -Math.PI / 2;
+    specHalo.position.y = -0.035;
+    spectaclesMesh.add(bridge, specHalo);
+    spectaclesMesh.position.set(-4.06, 1.43, -0.88);
     coach.add(spectaclesMesh);
 
     const finalNoteMesh = new THREE.Group();
     const noteCard = new THREE.Mesh(
-      new THREE.BoxGeometry(0.24, 0.02, 0.18),
-      new THREE.MeshBasicMaterial({ color: 0xfff0c4 })
+      new THREE.BoxGeometry(0.25, 0.022, 0.18),
+      new THREE.MeshBasicMaterial({ color: 0xfff3ce })
     );
-    finalNoteMesh.add(noteCard);
-    finalNoteMesh.position.set(4.2, 1.41, -1.05);
+    const noteHalo = new THREE.Mesh(new THREE.RingGeometry(0.12, 0.18, 12), tableHaloMat);
+    noteHalo.rotation.x = -Math.PI / 2;
+    noteHalo.position.y = -0.035;
+    finalNoteMesh.add(noteCard, noteHalo);
+    finalNoteMesh.position.set(4.06, 1.43, -0.88);
     finalNoteMesh.visible = false;
     coach.add(finalNoteMesh);
 
@@ -1456,7 +1524,7 @@ export class SnowStationScene implements LiminalScene {
     for (let i = 0; i < 48; i++) {
       const side: 'north' | 'south' = i % 2 === 0 ? 'north' : 'south';
       const x = -90 + (i / 48) * 180;
-      const z = side === 'north' ? -10.5 - ((i * 7) % 14) : 2.8 + ((i * 11) % 14);
+      const z = side === 'north' ? -11.2 - ((i * 7) % 14) : 3.6 + ((i * 11) % 14);
       const scale = 0.95 + ((i * 5) % 6) * 0.18;
       const tree = this.createSnowyPine(scale);
       tree.position.set(x, 0, z);

@@ -8,6 +8,11 @@ import type {
   WalkableResult,
   WorldShiftState,
 } from '../core/types';
+import {
+  createContactShadow,
+  createGroundLightPool,
+  createLightHalo,
+} from '../rendering/AtmosphereProps';
 import { applyPS1VertexSnap } from '../rendering/PS1Material';
 import { createProceduralTextures, type TextureBundle } from '../rendering/ProceduralTextures';
 
@@ -57,6 +62,8 @@ interface StoneLanternRef {
   side: 'west' | 'east';
   light: THREE.PointLight;
   fireboxMat: THREE.MeshBasicMaterial;
+  halo: THREE.Sprite;
+  poolMat: THREE.MeshBasicMaterial;
   interactable: InteractableTarget;
   lit: boolean;
 }
@@ -110,6 +117,8 @@ export class ZenGardenScene implements LiminalScene {
   private readonly gatePaperMesh: THREE.Mesh;
   private readonly gatePaperMat: THREE.MeshBasicMaterial;
   private readonly bambooStalks: { mesh: THREE.Object3D; phase: number; amp: number }[] = [];
+  private readonly autumnLeaves: { mesh: THREE.Mesh; x: number; y: number; z: number; vy: number; phase: number; spin: number }[] = [];
+  private readonly incenseWisps: { mesh: THREE.Mesh; life: number; maxLife: number }[] = [];
   private readonly windChimeGroup: THREE.Group;
   private readonly shishiPivot: THREE.Group;
   private shishiCycle = 0;
@@ -247,8 +256,9 @@ export class ZenGardenScene implements LiminalScene {
     // 7. Bamboo Water Basin (Shishi-odoshi) in the quiet west corner
     this.shishiPivot = this.buildBambooFountain(-5.55, 2.5);
 
-    // 8. Swaying Bamboo Groves & Silhouetted Courtyard Pines
+    // 8. Swaying Bamboo Groves, Silhouetted Courtyard Pines & Drifting Autumn Leaves / Incense
     this.buildBambooAndPines();
+    this.buildZenLivingAtmosphere();
 
     // 9. Optional Rain Streaks (stays outside the veranda eaves roof!)
     const rainCount = 460;
@@ -387,6 +397,8 @@ export class ZenGardenScene implements LiminalScene {
       const shouldBeLit = lantern.side === 'west' ? state.westLanternLit : state.eastLanternLit;
       lantern.lit = shouldBeLit;
       lantern.fireboxMat.color.setHex(shouldBeLit ? 0xffcf7e : 0x2a313b);
+      lantern.halo.visible = shouldBeLit;
+      lantern.poolMat.opacity = shouldBeLit ? 0.24 : 0;
       if (!shouldBeLit) {
         lantern.light.intensity = 0;
       }
@@ -650,9 +662,44 @@ export class ZenGardenScene implements LiminalScene {
       if (l.lit) {
         const f = 0.88 + Math.sin(elapsed * 4.4 + i * 2.1) * 0.08 + Math.cos(elapsed * 9.8 + i) * 0.04;
         l.light.intensity = 3.8 * f;
+        l.halo.material.opacity = 0.48 * f;
+        l.poolMat.opacity = 0.22 * f;
       } else {
         l.light.intensity = 0;
+        l.halo.material.opacity = 0;
+        l.poolMat.opacity = 0;
       }
+    }
+
+    // Slow drifting autumn maple leaves tumbling softly across the moonlit courtyard
+    for (const leaf of this.autumnLeaves) {
+      leaf.y -= leaf.vy * dt;
+      leaf.x += Math.sin(elapsed * 0.9 + leaf.phase) * 0.35 * dt;
+      leaf.z += Math.cos(elapsed * 0.7 + leaf.phase) * 0.28 * dt;
+      leaf.mesh.rotation.x += leaf.spin * dt;
+      leaf.mesh.rotation.z += leaf.spin * 0.7 * dt;
+      if (leaf.y < 0.06) {
+        leaf.y = 4.6 + Math.random() * 2.8;
+        leaf.x = (Math.random() - 0.5) * 11.8;
+        leaf.z = (Math.random() - 0.5) * 9.8;
+      }
+      leaf.mesh.position.set(leaf.x, leaf.y, leaf.z);
+    }
+
+    // Delicate curling incense smoke rising beside the cedar veranda cushion
+    for (const wisp of this.incenseWisps) {
+      wisp.life += dt;
+      if (wisp.life >= wisp.maxLife) {
+        wisp.life = 0;
+      }
+      const p = wisp.life / wisp.maxLife;
+      wisp.mesh.position.set(
+        -0.72 + Math.sin(elapsed * 1.4 + p * 4.5) * (0.04 + p * 0.14),
+        0.58 + p * 1.35,
+        6.08 + Math.cos(elapsed * 1.1 + p * 3.2) * 0.06
+      );
+      wisp.mesh.scale.setScalar(0.35 + p * 1.6);
+      (wisp.mesh.material as THREE.MeshBasicMaterial).opacity = Math.sin(p * Math.PI) * 0.2;
     }
 
     // Subtle shimmer hover on any surfaced buried keepsake waiting in the gravel
@@ -793,7 +840,7 @@ export class ZenGardenScene implements LiminalScene {
       new THREE.MeshLambertMaterial({ map: this.textures.dockWood, color: 0xa08b78 })
     );
     const plasterMat = applyPS1VertexSnap(
-      new THREE.MeshLambertMaterial({ color: 0x454a50 })
+      new THREE.MeshLambertMaterial({ map: this.textures.zenPlaster, color: 0x9aa4ae })
     );
     const roofMat = applyPS1VertexSnap(
       new THREE.MeshLambertMaterial({ map: this.textures.roofShingles, color: 0x5c636c })
@@ -836,22 +883,28 @@ export class ZenGardenScene implements LiminalScene {
     backScreen.position.set(0, 1.8, 8.15);
     this.scene.add(backScreen);
 
-    // Subtle warm backlit shoji paper panels along the veranda wall
-    const shojiGlow = new THREE.MeshBasicMaterial({ color: 0xc99c62 });
+    // Warm backlit cedar shoji paper lattice panels along the veranda wall + soft ambient glow
+    const shojiGlow = new THREE.MeshBasicMaterial({ map: this.textures.shojiLattice, color: 0xf6dfba });
     for (const sx of [-4.4, 0, 4.4]) {
       const panel = new THREE.Mesh(new THREE.PlaneGeometry(1.8, 1.6), shojiGlow);
       panel.position.set(sx, 1.75, 8.01);
       panel.rotation.y = Math.PI;
       this.scene.add(panel);
+
+      const shojiHalo = createLightHalo(0xffbd70, 2.8, 0.2);
+      shojiHalo.position.set(sx, 1.75, 7.65);
+      this.scene.add(shojiHalo);
     }
 
-    // Woven crimson-indigo floor cushion on the veranda center
+    // Woven crimson-indigo floor cushion on the veranda center + grounded shadow
     const cushion = new THREE.Mesh(
       new THREE.BoxGeometry(0.85, 0.08, 0.85),
-      applyPS1VertexSnap(new THREE.MeshLambertMaterial({ color: 0x5c2529 }))
+      applyPS1VertexSnap(new THREE.MeshLambertMaterial({ map: this.textures.velvetFabric, color: 0xa44d52 }))
     );
     cushion.position.set(0, 0.48, 6.2);
-    this.scene.add(cushion);
+    const cushionShadow = createContactShadow(0.62, 0.62, 0.44);
+    cushionShadow.position.set(0, 0.445, 6.2);
+    this.scene.add(cushion, cushionShadow);
 
     // Small smooth stone marker near the veranda step (resets/smooths the sand!)
     const marker = new THREE.Mesh(
@@ -966,6 +1019,13 @@ export class ZenGardenScene implements LiminalScene {
     const moss3 = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 1.08, 0.11, 8), mossMat);
     moss3.position.set(0.22, 0.03, -3.15);
     this.scene.add(r3, r3b, moss3);
+
+    // Soft grounded contact shadow halos underneath each mossy boulder island
+    for (const b of this.boulders) {
+      const sh = createContactShadow(b.radius * 1.32, b.radius * 1.32, 0.46);
+      sh.position.set(b.x, 0.045, b.z);
+      this.scene.add(sh);
+    }
   }
 
   private buildStoneLantern(side: 'west' | 'east', x: number, z: number): void {
@@ -973,7 +1033,7 @@ export class ZenGardenScene implements LiminalScene {
     group.position.set(x, 0, z);
 
     const stoneMat = applyPS1VertexSnap(
-      new THREE.MeshLambertMaterial({ color: 0x5c636b, flatShading: true })
+      new THREE.MeshLambertMaterial({ map: this.textures.stoneMasonry, color: 0x9aa4ae })
     );
     const fireboxMat = new THREE.MeshBasicMaterial({ color: 0x2a313b });
 
@@ -991,7 +1051,18 @@ export class ZenGardenScene implements LiminalScene {
     const light = new THREE.PointLight(0xffad54, 0, 13, 1.5);
     light.position.y = 1.5;
 
-    group.add(base, shaft, tray, firebox, cap, light);
+    const halo = createLightHalo(0xffbd68, 2.2, 0);
+    halo.position.y = 1.48;
+    halo.visible = false;
+
+    const pool = createGroundLightPool(0xffa64a, 2.4, 2.4, 0);
+    pool.position.y = 0.05;
+    const poolMat = pool.material as THREE.MeshBasicMaterial;
+
+    const shadow = createContactShadow(0.68, 0.68, 0.52);
+    shadow.position.y = 0.045;
+
+    group.add(base, shaft, tray, firebox, cap, light, halo, pool, shadow);
     this.scene.add(group);
 
     const interactable: InteractableTarget = {
@@ -1007,6 +1078,8 @@ export class ZenGardenScene implements LiminalScene {
       side,
       light,
       fireboxMat,
+      halo,
+      poolMat,
       interactable,
       lit: false,
     });
@@ -1077,16 +1150,18 @@ export class ZenGardenScene implements LiminalScene {
     group.position.set(x, 0, z);
 
     const stoneMat = applyPS1VertexSnap(
-      new THREE.MeshLambertMaterial({ color: 0x4b5359, flatShading: true })
+      new THREE.MeshLambertMaterial({ map: this.textures.stoneMasonry, color: 0x828c94 })
     );
     const bambooMat = applyPS1VertexSnap(
       new THREE.MeshLambertMaterial({ color: 0x596b45 })
     );
 
-    // Carved stone water basin
+    // Carved stone water basin + grounded contact shadow
     const basin = new THREE.Mesh(new THREE.CylinderGeometry(0.48, 0.4, 0.56, 8), stoneMat);
     basin.position.y = 0.28;
-    group.add(basin);
+    const basinShadow = createContactShadow(0.75, 0.75, 0.5);
+    basinShadow.position.y = 0.045;
+    group.add(basin, basinShadow);
 
     const waterDisc = new THREE.Mesh(
       new THREE.CircleGeometry(0.38, 8),
@@ -1160,6 +1235,63 @@ export class ZenGardenScene implements LiminalScene {
       tree.position.set(px, 0, pz);
       tree.scale.setScalar(sc);
       this.scene.add(tree);
+    }
+  }
+
+  private buildZenLivingAtmosphere(): void {
+    // 1. Slow-drifting autumn maple leaves tumbling softly over the raked white gravel
+    const leafGeo = new THREE.PlaneGeometry(0.11, 0.08);
+    const leafPalette = [0xa83e2c, 0xc25b32, 0x8f3228, 0xc77d3e];
+    for (let i = 0; i < 28; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: leafPalette[i % leafPalette.length],
+        side: THREE.DoubleSide,
+      });
+      const mesh = new THREE.Mesh(leafGeo, mat);
+      const x = ((i * 2.13) % 11.4) - 5.7;
+      const y = 0.4 + ((i * 1.7) % 5.4);
+      const z = ((i * 3.17) % 9.6) - 4.8;
+      mesh.position.set(x, y, z);
+      this.scene.add(mesh);
+      this.autumnLeaves.push({
+        mesh,
+        x,
+        y,
+        z,
+        vy: 0.24 + (i % 4) * 0.06,
+        phase: i * 0.9,
+        spin: 0.9 + (i % 5) * 0.35,
+      });
+    }
+
+    // 2. Small ceramic incense bowl + delicate rising mist wisps beside the veranda cushion
+    const bowl = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.065, 0.045, 0.055, 7),
+      applyPS1VertexSnap(new THREE.MeshLambertMaterial({ color: 0x3b424a }))
+    );
+    bowl.position.set(-0.72, 0.47, 6.08);
+    const ember = new THREE.Mesh(
+      new THREE.BoxGeometry(0.014, 0.014, 0.014),
+      new THREE.MeshBasicMaterial({ color: 0xff7b38 })
+    );
+    ember.position.set(-0.72, 0.55, 6.08);
+    this.scene.add(bowl, ember);
+
+    const wispGeo = new THREE.DodecahedronGeometry(0.045, 0);
+    for (let i = 0; i < 10; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xc2d0de,
+        transparent: true,
+        opacity: 0.14,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(wispGeo, mat);
+      this.scene.add(mesh);
+      this.incenseWisps.push({
+        mesh,
+        life: (i / 10) * 4.2,
+        maxLife: 4.2,
+      });
     }
   }
 }

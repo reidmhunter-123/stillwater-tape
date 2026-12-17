@@ -16,11 +16,12 @@ import {
   type TapeSide,
 } from '../story/keepsakes';
 
-const RES_ORDER: ResolutionPreset[] = ['ultra', 'classic', 'dream'];
+const RES_ORDER: ResolutionPreset[] = ['ultra', 'classic', 'dream', 'hd'];
 const RES_LABELS: Record<ResolutionPreset, string> = {
   ultra: 'ULTRA 200P',
   classic: 'CLASSIC PS1',
   dream: 'SOFT DREAM',
+  hd: 'HD DREAM',
 };
 
 export interface TapeDeckCallbacks {

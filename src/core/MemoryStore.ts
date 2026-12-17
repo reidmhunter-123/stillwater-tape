@@ -18,7 +18,7 @@ import {
 const STORAGE_KEY = 'stillwater_tape_memory_v1';
 
 const SCENE_IDS: readonly SceneId[] = ['dark-lake', 'zen-garden', 'sunset-beach', 'snow-station'];
-const RESOLUTION_PRESETS: readonly ResolutionPreset[] = ['ultra', 'classic', 'dream'];
+const RESOLUTION_PRESETS: readonly ResolutionPreset[] = ['ultra', 'classic', 'dream', 'hd'];
 const TAPE_PRESETS: readonly TapePresetId[] = ['noir', 'lofiRhodes', 'liminalDrone', 'dinerJazz'];
 
 function pickValid<T>(value: unknown, allowed: readonly T[], fallback: T): T {

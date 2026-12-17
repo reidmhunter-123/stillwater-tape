@@ -10,6 +10,13 @@ import type {
   WorldShiftState,
 } from '../core/types';
 import { buildRelicMesh } from '../fishing/RelicModels';
+import {
+  createContactShadow,
+  createDistantMountainRing,
+  createGroundLightPool,
+  createLightHalo,
+  createVolumetricCone,
+} from '../rendering/AtmosphereProps';
 import { applyPS1VertexSnap } from '../rendering/PS1Material';
 import { createProceduralTextures, type TextureBundle } from '../rendering/ProceduralTextures';
 
@@ -301,6 +308,13 @@ export class DarkLakeScene implements LiminalScene {
   private readonly fireSparks: { mesh: THREE.Mesh; life: number; maxLife: number; vx: number; vy: number; vz: number }[] = [];
   private readonly cabinLampShadeMat: THREE.MeshBasicMaterial;
   private readonly cabinWindowMat: THREE.MeshBasicMaterial;
+  private readonly cabinWindowBeamMat: THREE.ShaderMaterial;
+  private readonly cabinWindowHalo: THREE.Sprite;
+  private readonly cabinLampHalo: THREE.Sprite;
+  private readonly dockLanternHalo: THREE.Sprite;
+  private readonly chimneySmoke: { mesh: THREE.Mesh; life: number; maxLife: number; driftX: number; driftZ: number }[] = [];
+  private readonly lanternMoths: { mesh: THREE.Mesh; anchor: THREE.Vector3; radius: number; speed: number; phase: number }[] = [];
+  private readonly chimneyTopWorldPos = new THREE.Vector3();
   private readonly cabinDoorPivot: THREE.Group;
   private readonly cabinDoorInteractable: InteractableTarget;
   private readonly cabinRadioInteractable: InteractableTarget;
@@ -448,6 +462,7 @@ export class DarkLakeScene implements LiminalScene {
     const dockRefs = this.buildWoodenDock(lanternWorldPos);
     this.dockLanternGroup = dockRefs.lanternGroup;
     this.dockLanternLight = dockRefs.lanternLight;
+    this.dockLanternHalo = dockRefs.lanternHalo;
     this.bucketFishGroup = dockRefs.bucketFishGroup;
 
     // 6. Lone timber cabin with one glowing amber window & walkable warm interior
@@ -460,6 +475,10 @@ export class DarkLakeScene implements LiminalScene {
     this.coalBedMat = cabinRefs.coalBedMat;
     this.cabinLampShadeMat = cabinRefs.lampShadeMat;
     this.cabinWindowMat = cabinRefs.windowMat;
+    this.cabinWindowBeamMat = cabinRefs.windowBeamMat;
+    this.cabinWindowHalo = cabinRefs.windowHalo;
+    this.cabinLampHalo = cabinRefs.lampHalo;
+    this.chimneyTopWorldPos.copy(cabinRefs.chimneyTopWorldPos);
     this.cabinDoorPivot = cabinRefs.doorPivot;
     this.cabinRelicShelf = cabinRefs.relicShelf;
     this.secondMugGroup = cabinRefs.secondMugGroup;
@@ -467,9 +486,11 @@ export class DarkLakeScene implements LiminalScene {
     this.firesideSeatWorldPos.copy(cabinRefs.firesideSeatPos);
     this.firesideFireWorldPos.copy(cabinRefs.fireplaceWorldPos);
 
-    // 7. Surrounding silhouetted Pacific Northwest pines & mossy boulders
+    // 7. Surrounding silhouetted Pacific Northwest pines, distant mountain ridge & mossy boulders
+    this.scene.add(createDistantMountainRing(96, 20, 0x162230, 1.4));
     this.buildPineForest();
     this.buildShorelineRocksAndReeds();
+    this.buildLivingAtmosphere(lanternWorldPos, cabinLightWorldPos);
 
     // 8. Distant unreachable amber light across the fogged lake (Matchbook relic)
     const distantMat = new THREE.MeshBasicMaterial({
@@ -1181,6 +1202,10 @@ export class DarkLakeScene implements LiminalScene {
     const shadeGlow = this.cabinLampLit ? 0.96 + Math.sin(elapsed * 2.3) * 0.04 : 0.18;
     this.cabinLampShadeMat.color.setRGB(shadeGlow, shadeGlow * 0.85, shadeGlow * 0.58);
     this.cabinWindowMat.opacity = this.cabinLampLit ? 0.24 : 0.12;
+    const nightVis = 1.0 - this.dawnMix * 0.65;
+    this.cabinLampHalo.material.opacity = (this.cabinLampLit ? 0.42 : 0.04) * nightVis;
+    this.cabinWindowHalo.material.opacity = (this.cabinLampLit ? 0.46 : 0.1) * nightVis;
+    this.cabinWindowBeamMat.uniforms.uOpacity.value = (this.cabinLampLit ? 0.17 : 0.03) * nightVis;
 
     // Smooth swinging animation for cabin front door
     const doorTarget = this.cabinDoorOpen ? 1.72 : 0;
@@ -1194,7 +1219,39 @@ export class DarkLakeScene implements LiminalScene {
     const lanternFlicker =
       (0.88 + Math.sin(elapsed * 5.2) * 0.06 + Math.cos(elapsed * 11.3) * 0.03) * lanternScale;
     this.dockLanternLight.intensity = 3.4 * lanternFlicker;
+    this.dockLanternHalo.material.opacity = 0.52 * lanternFlicker * nightVis;
     this.waterMaterial.uniforms.uLanternIntensity.value = lanternFlicker;
+
+    // Curling cabin chimney smoke drifting lazily into the night sky (tied to fireplace level!)
+    for (const puff of this.chimneySmoke) {
+      puff.life += dt;
+      if (puff.life >= puff.maxLife) {
+        puff.life = 0;
+        puff.mesh.position.copy(this.chimneyTopWorldPos);
+        puff.mesh.position.x += (Math.random() - 0.5) * 0.18;
+        puff.mesh.position.z += (Math.random() - 0.5) * 0.18;
+      }
+      const p = puff.life / puff.maxLife;
+      puff.mesh.position.y += dt * (0.48 + this.fireIntensityCurrent * 0.2);
+      puff.mesh.position.x += (puff.driftX + Math.sin(elapsed * 0.6 + puff.maxLife * 3) * 0.15) * dt;
+      puff.mesh.position.z += puff.driftZ * dt;
+      const sc = 0.45 + p * 1.9;
+      puff.mesh.scale.setScalar(sc);
+      const smokeMat = puff.mesh.material as THREE.MeshBasicMaterial;
+      smokeMat.opacity = Math.sin(p * Math.PI) * 0.16 * Math.min(1.2, this.fireIntensityCurrent);
+      puff.mesh.visible = this.fireIntensityCurrent > 0.06;
+    }
+
+    // Tiny fluttering night moths orbiting the glowing dock lantern & cabin window
+    for (const m of this.lanternMoths) {
+      const a = elapsed * m.speed + m.phase;
+      m.mesh.position.set(
+        m.anchor.x + Math.cos(a) * m.radius,
+        m.anchor.y + Math.sin(a * 1.9 + m.phase) * 0.22,
+        m.anchor.z + Math.sin(a * 0.85) * m.radius
+      );
+      m.mesh.visible = nightVis > 0.45 && !this.lanternManualDim;
+    }
 
     // Distant unreachable amber light across the fogged lake (Matchbook relic)
     const distantTarget = this.worldShift.distantLightVisible
@@ -1420,6 +1477,7 @@ export class DarkLakeScene implements LiminalScene {
   private buildWoodenDock(lanternWorldPos: THREE.Vector3): {
     lanternGroup: THREE.Group;
     lanternLight: THREE.PointLight;
+    lanternHalo: THREE.Sprite;
     bucketFishGroup: THREE.Group;
   } {
     const dockGroup = new THREE.Group();
@@ -1516,13 +1574,24 @@ export class DarkLakeScene implements LiminalScene {
     const lanternLight = new THREE.PointLight(0xffa952, 3.4, 14, 1.65);
     lanternLight.position.set(0, -0.36, 0);
     lanternGroup.add(lanternLight);
+    const lanternHalo = createLightHalo(0xffb862, 1.45, 0.52);
+    lanternHalo.position.set(0, -0.36, 0);
+    lanternGroup.add(lanternHalo);
     dockGroup.add(lanternGroup);
+
+    // Warm golden glow pool cast on the dock planks below the lantern
+    const dockPool = createGroundLightPool(0xffa64a, 1.85, 1.85, 0.22);
+    dockPool.position.set(0.82, 0.775, -12.05);
+    dockGroup.add(dockPool);
 
     lanternWorldPos.set(0.95, 2.12, -12.15);
 
-    // Weathered galvanized fishing bucket + fish container
+    // Weathered galvanized fishing bucket + fish container + grounded contact shadow
     const bucketGroup = new THREE.Group();
     bucketGroup.position.set(-1.05, 0.76, -11.35);
+    const bucketShadow = createContactShadow(0.32, 0.32, 0.52);
+    bucketShadow.position.y = 0.015;
+    bucketGroup.add(bucketShadow);
     const bucketOuter = new THREE.Mesh(
       new THREE.CylinderGeometry(0.22, 0.17, 0.34, 8, 1, true),
       applyPS1VertexSnap(
@@ -1560,8 +1629,13 @@ export class DarkLakeScene implements LiminalScene {
     tackleHandle.rotation.y = 0.32;
     dockGroup.add(tackleHandle);
 
+    const tackleShadow = createContactShadow(0.38, 0.28, 0.48);
+    tackleShadow.position.set(-0.95, 0.775, -10.55);
+    tackleShadow.rotation.y = 0.32;
+    dockGroup.add(tackleShadow);
+
     this.scene.add(dockGroup);
-    return { lanternGroup, lanternLight, bucketFishGroup };
+    return { lanternGroup, lanternLight, lanternHalo, bucketFishGroup };
   }
 
   private buildCabin(cabinLightWorldPos: THREE.Vector3): {
@@ -1571,6 +1645,10 @@ export class DarkLakeScene implements LiminalScene {
     coalBedMat: THREE.MeshBasicMaterial;
     lampShadeMat: THREE.MeshBasicMaterial;
     windowMat: THREE.MeshBasicMaterial;
+    windowBeamMat: THREE.ShaderMaterial;
+    windowHalo: THREE.Sprite;
+    lampHalo: THREE.Sprite;
+    chimneyTopWorldPos: THREE.Vector3;
     doorPivot: THREE.Group;
     relicShelf: THREE.Group;
     secondMugGroup: THREE.Group;
@@ -1605,10 +1683,10 @@ export class DarkLakeScene implements LiminalScene {
       new THREE.MeshLambertMaterial({ map: this.textures.pilingWood, color: 0x6c5e54 })
     );
     const velvetMat = applyPS1VertexSnap(
-      new THREE.MeshLambertMaterial({ color: 0x6b2226 })
+      new THREE.MeshLambertMaterial({ map: this.textures.velvetFabric, color: 0xb65c62 })
     );
     const stoneMat = applyPS1VertexSnap(
-      new THREE.MeshLambertMaterial({ color: 0x3b3d44, flatShading: true })
+      new THREE.MeshLambertMaterial({ map: this.textures.stoneMasonry, color: 0x8c929a })
     );
 
     // Grounded stone & timber foundation beneath cabin and porch so it sits firmly on the sloped bank
@@ -1761,7 +1839,7 @@ export class DarkLakeScene implements LiminalScene {
       cabin.add(leg);
     }
 
-    // Warm Glowing Amber Table Lamp on the right side of the desk
+    // Warm Glowing Amber Table Lamp on the right side of the desk + soft mist halo
     const lampGroup = new THREE.Group();
     lampGroup.position.set(1.74, 1.22, 1.58);
     const lampBase = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.12, 0.24, 7), knobMat);
@@ -1771,7 +1849,30 @@ export class DarkLakeScene implements LiminalScene {
     const lampShade = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.2, 0.24, 8), lampShadeMat);
     lampShade.position.y = 0.34;
     lampGroup.add(lampShade);
+    const lampHalo = createLightHalo(0xffc272, 1.05, 0.42);
+    lampHalo.position.y = 0.34;
+    lampGroup.add(lampHalo);
     cabin.add(lampGroup);
+
+    // Subtle grounded contact shadows inside cabin under desk, armchair & radio cabinet
+    const deskShadow = createContactShadow(1.05, 0.56, 0.45);
+    deskShadow.position.set(1.18, 0.485, 1.56);
+    const chairShadow = createContactShadow(0.72, 0.68, 0.48);
+    chairShadow.position.set(0.95, 0.485, 0.18);
+    const cabinetShadow = createContactShadow(0.68, 0.48, 0.45);
+    cabinetShadow.position.set(-1.95, 0.485, -1.45);
+    cabin.add(deskShadow, chairShadow, cabinetShadow);
+
+    // Volumetric warm amber light shaft & halo spilling out of the lit cabin window into the night fog
+    const windowHalo = createLightHalo(0xffa64d, 2.9, 0.46);
+    windowHalo.position.set(1.15, 1.88, 2.38);
+    cabin.add(windowHalo);
+
+    const windowBeam = createVolumetricCone(0xff9f45, 0.62, 2.15, 4.4, 0.17);
+    windowBeam.position.set(1.15, 1.48, 4.18);
+    windowBeam.rotation.x = Math.PI / 2 + 0.22;
+    const windowBeamMat = windowBeam.material as THREE.ShaderMaterial;
+    cabin.add(windowBeam);
 
     // Open Notebook & Faded Postcard on the left side of the desk
     const paperMat = applyPS1VertexSnap(new THREE.MeshLambertMaterial({ color: 0xd8ceb8 }));
@@ -1981,6 +2082,8 @@ export class DarkLakeScene implements LiminalScene {
     notebook.getWorldPosition(noteWorldPos);
     const lampWorldPos = new THREE.Vector3();
     lampGroup.getWorldPosition(lampWorldPos);
+    const chimneyTopWorldPos = new THREE.Vector3(-1.1, 5.38, -1.7);
+    cabin.localToWorld(chimneyTopWorldPos);
 
     return {
       windowLight,
@@ -1989,6 +2092,10 @@ export class DarkLakeScene implements LiminalScene {
       coalBedMat,
       lampShadeMat,
       windowMat,
+      windowBeamMat,
+      windowHalo,
+      lampHalo,
+      chimneyTopWorldPos,
       doorPivot,
       relicShelf,
       secondMugGroup,
@@ -2093,9 +2200,14 @@ export class DarkLakeScene implements LiminalScene {
     for (const [rx, rz, rs] of rockCoords) {
       const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(rs, 0), rockMat);
       rock.scale.set(1.2, 0.65, 1.0);
-      rock.position.set(rx, this.getTerrainHeight(rx, rz) - 0.08, rz);
+      const ry = this.getTerrainHeight(rx, rz);
+      rock.position.set(rx, ry - 0.08, rz);
       rock.rotation.set(rx * 0.4, rz * 0.7, 0.2);
       this.scene.add(rock);
+
+      const rockShadow = createContactShadow(rs * 1.35, rs * 1.15, 0.42);
+      rockShadow.position.set(rx, ry + 0.03, rz);
+      this.scene.add(rockShadow);
     }
 
     // Small reed clusters along the shallow edge near the dock base
@@ -2122,20 +2234,21 @@ export class DarkLakeScene implements LiminalScene {
   }
 
   private buildMistWisps(): void {
-    // Soft radial mist texture for low drifting lake fog ribbons
+    // Soft smooth radial mist texture for low drifting lake fog ribbons
     const canvas = document.createElement('canvas');
-    canvas.width = 64;
-    canvas.height = 64;
+    canvas.width = 128;
+    canvas.height = 128;
     const ctx = canvas.getContext('2d')!;
-    const grad = ctx.createRadialGradient(32, 32, 4, 32, 32, 30);
-    grad.addColorStop(0, 'rgba(130, 155, 180, 0.12)');
-    grad.addColorStop(0.55, 'rgba(110, 132, 156, 0.05)');
+    const grad = ctx.createRadialGradient(64, 64, 6, 64, 64, 60);
+    grad.addColorStop(0, 'rgba(130, 155, 180, 0.14)');
+    grad.addColorStop(0.5, 'rgba(110, 132, 156, 0.055)');
     grad.addColorStop(1, 'rgba(90, 110, 130, 0)');
     ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, 64, 64);
+    ctx.fillRect(0, 0, 128, 128);
 
     const tex = new THREE.CanvasTexture(canvas);
-    tex.magFilter = THREE.NearestFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.minFilter = THREE.LinearFilter;
     const mat = new THREE.MeshBasicMaterial({
       map: tex,
       transparent: true,
@@ -2212,8 +2325,10 @@ export class DarkLakeScene implements LiminalScene {
     lanternGlass.position.set(0, 0.48, -1.35);
     const bowLight = new THREE.PointLight(0xffb258, 2.2, 8.5, 1.6);
     bowLight.position.set(0, 0.56, -1.35);
+    const bowHalo = createLightHalo(0xffc272, 1.0, 0.45);
+    bowHalo.position.set(0, 0.52, -1.35);
 
-    boatGroup.add(floor, leftSide, rightSide, stern, bow, midBench, bowBench, lanternGlass, bowLight);
+    boatGroup.add(floor, leftSide, rightSide, stern, bow, midBench, bowBench, lanternGlass, bowLight, bowHalo);
 
     // Left & right pivoted wooden oars
     const makeOar = (side: -1 | 1) => {
@@ -2269,8 +2384,53 @@ export class DarkLakeScene implements LiminalScene {
 
     const beacon = new THREE.PointLight(0xffb45c, 4.4, 18, 1.35);
     beacon.position.set(0, 2.35, 0.3);
+    const beaconHalo = createLightHalo(0xffbe68, 2.4, 0.58);
+    beaconHalo.position.set(0.1, 2.3, 0);
 
-    group.add(bank, post, topCap, glow, cassetteCase, beacon);
+    group.add(bank, post, topCap, glow, cassetteCase, beacon, beaconHalo);
     return group;
+  }
+
+  private buildLivingAtmosphere(
+    lanternWorldPos: THREE.Vector3,
+    cabinLightWorldPos: THREE.Vector3
+  ): void {
+    // 1. Curling pale chimney smoke puffs drifting gently from the cabin stone chimney
+    const smokeGeo = new THREE.DodecahedronGeometry(0.24, 0);
+    for (let i = 0; i < 14; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0x9aa8b8,
+        transparent: true,
+        opacity: 0.12,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(smokeGeo, mat);
+      mesh.position.copy(this.chimneyTopWorldPos);
+      mesh.position.y += (i / 14) * 4.5;
+      this.scene.add(mesh);
+      this.chimneySmoke.push({
+        mesh,
+        life: (i / 14) * 6.4,
+        maxLife: 5.6 + (i % 4) * 0.75,
+        driftX: 0.22 + (i % 3) * 0.07,
+        driftZ: -0.14 + (i % 2) * 0.08,
+      });
+    }
+
+    // 2. Tiny fluttering moths / night specks orbiting the dock lantern & glowing cabin window
+    const mothGeo = new THREE.BoxGeometry(0.025, 0.018, 0.025);
+    const mothMat = new THREE.MeshBasicMaterial({ color: 0xffebb8 });
+    for (let i = 0; i < 10; i++) {
+      const anchor = i < 6 ? lanternWorldPos : cabinLightWorldPos;
+      const mesh = new THREE.Mesh(mothGeo, mothMat);
+      this.scene.add(mesh);
+      this.lanternMoths.push({
+        mesh,
+        anchor: anchor.clone(),
+        radius: i < 6 ? 0.28 + (i % 3) * 0.14 : 0.45 + (i % 3) * 0.2,
+        speed: 1.4 + (i % 5) * 0.45,
+        phase: i * 1.15,
+      });
+    }
   }
 }

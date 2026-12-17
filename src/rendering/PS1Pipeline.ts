@@ -5,13 +5,15 @@ import { setPS1SnapScale } from './PS1Material';
 const PRESET_HEIGHT: Record<ResolutionPreset, number> = {
   ultra: 200,
   classic: 288,
-  dream: 400,
+  dream: 420,
+  hd: 1080,
 };
 
 const PRESET_SNAP: Record<ResolutionPreset, [number, number]> = {
   ultra: [176, 118],
   classic: [248, 166],
-  dream: [360, 240],
+  dream: [380, 250],
+  hd: [0, 0], // Smooth jitter-free geometry in HD Dream mode
 };
 
 const POST_VERTEX = /* glsl */ `
@@ -23,21 +25,83 @@ void main() {
 `;
 
 /**
- * Retro PS1 + Faded VHS Memory post-processing pass:
- * - Warm halation/bloom bleed around cabin window, dock lantern & bobber
- * - Subtle chromatic aberration (pulses gently during Memory Relic glitches)
- * - 4x4 ordered Bayer dithering & subtle color quantization
- * - Animated faint VHS film grain, soft scanline texture, dreamcore shadow lift & vignette
+ * Pass 1 of separable filmic halation bloom: bright-extract + 9-tap horizontal Gaussian blur.
+ */
+const BLOOM_EXTRACT_H_FRAGMENT = /* glsl */ `
+precision highp float;
+uniform sampler2D tDiffuse;
+uniform vec2 uTexelSize;
+varying vec2 vUv;
+
+vec3 extractBright(vec2 uv) {
+  vec3 c = texture2D(tDiffuse, clamp(uv, 0.001, 0.999)).rgb;
+  float lum = dot(c, vec3(0.299, 0.587, 0.114));
+  float mask = smoothstep(0.22, 0.88, lum);
+  // Subtle extra lift for warm amber/fire/lantern tones so lights breathe into fog
+  float warmth = max(0.0, c.r - c.b * 0.65);
+  return c * (mask + warmth * 0.25);
+}
+
+void main() {
+  vec2 stepX = vec2(uTexelSize.x * 1.85, 0.0);
+  vec3 acc = extractBright(vUv) * 0.227027;
+  acc += extractBright(vUv + stepX * 1.0) * 0.1945946;
+  acc += extractBright(vUv - stepX * 1.0) * 0.1945946;
+  acc += extractBright(vUv + stepX * 2.0) * 0.1216216;
+  acc += extractBright(vUv - stepX * 2.0) * 0.1216216;
+  acc += extractBright(vUv + stepX * 3.0) * 0.054054;
+  acc += extractBright(vUv - stepX * 3.0) * 0.054054;
+  acc += extractBright(vUv + stepX * 4.0) * 0.016216;
+  acc += extractBright(vUv - stepX * 4.0) * 0.016216;
+  gl_FragColor = vec4(acc, 1.0);
+}
+`;
+
+/**
+ * Pass 2 of separable filmic halation bloom: 9-tap vertical Gaussian blur.
+ */
+const BLOOM_V_FRAGMENT = /* glsl */ `
+precision highp float;
+uniform sampler2D tBloom;
+uniform vec2 uTexelSize;
+varying vec2 vUv;
+
+void main() {
+  vec2 stepY = vec2(0.0, uTexelSize.y * 1.85);
+  vec3 acc = texture2D(tBloom, vUv).rgb * 0.227027;
+  acc += texture2D(tBloom, clamp(vUv + stepY * 1.0, 0.001, 0.999)).rgb * 0.1945946;
+  acc += texture2D(tBloom, clamp(vUv - stepY * 1.0, 0.001, 0.999)).rgb * 0.1945946;
+  acc += texture2D(tBloom, clamp(vUv + stepY * 2.0, 0.001, 0.999)).rgb * 0.1216216;
+  acc += texture2D(tBloom, clamp(vUv - stepY * 2.0, 0.001, 0.999)).rgb * 0.1216216;
+  acc += texture2D(tBloom, clamp(vUv + stepY * 3.0, 0.001, 0.999)).rgb * 0.054054;
+  acc += texture2D(tBloom, clamp(vUv - stepY * 3.0, 0.001, 0.999)).rgb * 0.054054;
+  acc += texture2D(tBloom, clamp(vUv + stepY * 4.0, 0.001, 0.999)).rgb * 0.016216;
+  acc += texture2D(tBloom, clamp(vUv - stepY * 4.0, 0.001, 0.999)).rgb * 0.016216;
+  gl_FragColor = vec4(acc, 1.0);
+}
+`;
+
+/**
+ * Final composite pass:
+ * - Subtle chromatic aberration (scaled gently in HD Dream, stronger on relic glitch)
+ * - Lush two-pass warm filmic halation / bloom bleed
+ * - Filmic ACES-inspired tone-mapping + linear-to-sRGB encoding
+ * - Dreamcore twilight color grading (deep cool shadows, warm amber highlights)
+ * - Preset-tuned Bayer dithering, color quantization, scanlines, organic film grain & vignette
  */
 const POST_FRAGMENT = /* glsl */ `
 precision highp float;
 
 uniform sampler2D tDiffuse;
+uniform sampler2D tBloom;
 uniform vec2 uResolution;
 uniform float uTime;
 uniform float uGlitch;
 uniform float uDitherStrength;
 uniform float uGrainStrength;
+uniform float uColorLevels;
+uniform float uScanlineStrength;
+uniform float uCaScale;
 
 varying vec2 vUv;
 
@@ -80,85 +144,112 @@ void main() {
     uv.x += wave + band * 0.012 * uGlitch;
   }
 
-  vec2 texel = 1.0 / max(uResolution, vec2(1.0));
   vec2 centered = uv - 0.5;
   float edgeDist = dot(centered, centered);
 
-  // Subtle VHS chromatic aberration (stronger toward screen edges & on relic pulse)
-  float caAmount = (0.0011 + edgeDist * 0.0042 + uGlitch * 0.0095);
-  vec2 caDir = centered * caAmount * 2.2;
+  // Subtle VHS/lens chromatic aberration (cleaner in HD Dream, kicks up on relic pulse)
+  float caAmount = (0.0009 + edgeDist * 0.0038) * uCaScale + uGlitch * 0.0095;
+  vec2 caDir = centered * caAmount * 2.1;
   float r = texture2D(tDiffuse, clamp(uv + caDir, 0.001, 0.999)).r;
   float g = texture2D(tDiffuse, clamp(uv, 0.001, 0.999)).g;
   float b = texture2D(tDiffuse, clamp(uv - caDir, 0.001, 0.999)).b;
   vec3 color = vec3(r, g, b);
 
-  // Warm soft halation/bloom sampled in linear space around cabin window, dock lantern & bobber
-  vec3 bloom = vec3(0.0);
-  float radius = 2.6;
-  vec2 offsets[8];
-  offsets[0] = vec2(1.0, 0.0);
-  offsets[1] = vec2(-1.0, 0.0);
-  offsets[2] = vec2(0.0, 1.0);
-  offsets[3] = vec2(0.0, -1.0);
-  offsets[4] = vec2(0.7, 0.7);
-  offsets[5] = vec2(-0.7, 0.7);
-  offsets[6] = vec2(0.7, -0.7);
-  offsets[7] = vec2(-0.7, -0.7);
+  // Lush two-pass separable warm halation / bloom glow around lanterns, windows, fire & sun
+  vec3 bloom = texture2D(tBloom, uv).rgb;
+  color += bloom * vec3(1.18, 0.95, 0.78) * 0.78;
 
-  for (int i = 0; i < 8; i++) {
-    vec3 s = texture2D(tDiffuse, clamp(uv + offsets[i] * texel * radius, 0.001, 0.999)).rgb;
-    float lum = dot(s, vec3(0.299, 0.587, 0.114));
-    bloom += s * smoothstep(0.22, 0.85, lum);
-  }
-  bloom /= 8.0;
-  color += bloom * vec3(1.18, 0.96, 0.76) * 0.55;
-
-  // Soft filmic tone-map + linear-to-sRGB conversion (offscreen WebGLRenderTarget stores linear light)
-  color = color / (color + vec3(0.78));
+  // Filmic tone-mapping + linear-to-sRGB conversion
+  color = (color * (2.25 * color + 0.08)) / (color * (2.15 * color + 0.62) + 0.06);
   color = pow(max(color, vec3(0.0)), vec3(1.0 / 2.2));
 
   // Faded memory dreamcore grading (subtle cool indigo shadow lift, warm nostalgic highlights)
-  color = mix(color, color * vec3(0.95, 0.98, 1.05) + vec3(0.008, 0.011, 0.018), 0.38);
+  color = mix(color, color * vec3(0.95, 0.98, 1.05) + vec3(0.006, 0.009, 0.015), 0.36);
 
-  // Ordered 4x4 Bayer dithering + subtle PS1 color depth quantization (36 levels)
+  // Ordered 4x4 Bayer dithering + preset-aware color depth quantization
   vec2 pixelCoord = uv * uResolution;
   float dither = (bayer4x4(pixelCoord) - 0.5) * uDitherStrength;
-  float levels = 36.0;
-  color = floor((color + dither) * levels + 0.5) / levels;
+  if (uColorLevels < 120.0) {
+    color = floor((color + dither) * uColorLevels + 0.5) / uColorLevels;
+  } else {
+    // Micro-dither eliminates 8-bit display banding in dark skies & halos in HD Dream
+    color += (bayer4x4(pixelCoord) - 0.5) * (1.8 / 255.0);
+  }
 
-  // Subtle VHS horizontal scanlines & animated organic tape grain
-  float scan = sin(pixelCoord.y * 3.14159) * 0.5 + 0.5;
-  color *= mix(1.0, 0.95 + 0.05 * scan, 0.36);
+  // Subtle VHS horizontal scanlines & animated organic 35mm/tape grain
+  if (uScanlineStrength > 0.01) {
+    float scan = sin(pixelCoord.y * 3.14159) * 0.5 + 0.5;
+    color *= mix(1.0, 0.95 + 0.05 * scan, uScanlineStrength);
+  }
 
   float grain = (hash(floor(pixelCoord) + fract(uTime * 17.3) * 100.0) - 0.5) * uGrainStrength;
   color += grain * (1.0 + uGlitch * 2.2);
 
   // Soft nostalgic vignette
-  float vig = smoothstep(0.88, 0.2, length(centered * vec2(1.15, 1.0)));
-  color *= mix(0.58, 1.0, vig);
+  float vig = smoothstep(0.92, 0.22, length(centered * vec2(1.12, 1.0)));
+  color *= mix(0.62, 1.0, vig);
 
   gl_FragColor = vec4(clamp(color, 0.0, 1.0), 1.0);
 }
 `;
 
 /**
- * Low-resolution offscreen render target + PS1/VHS faded-memory post-processing pipeline.
+ * Multi-pass offscreen render pipeline supporting retro PS1/VHS presets AND crisp HD Dream mode,
+ * complete with separable two-pass warm filmic halation bloom.
  */
 export class PS1Pipeline {
   private readonly renderer: THREE.WebGLRenderer;
   private renderTarget: THREE.WebGLRenderTarget;
-  private readonly postScene: THREE.Scene;
+  private bloomTargetA: THREE.WebGLRenderTarget;
+  private bloomTargetB: THREE.WebGLRenderTarget;
+
   private readonly postCamera: THREE.OrthographicCamera;
+  private readonly quadGeo: THREE.PlaneGeometry;
+
+  private readonly bloomHScene: THREE.Scene;
+  private readonly bloomHMaterial: THREE.ShaderMaterial;
+  private readonly bloomVScene: THREE.Scene;
+  private readonly bloomVMaterial: THREE.ShaderMaterial;
+  private readonly postScene: THREE.Scene;
   private readonly postMaterial: THREE.ShaderMaterial;
+
   private preset: ResolutionPreset = 'classic';
   private glitchEnergy = 0;
 
   constructor(renderer: THREE.WebGLRenderer) {
     this.renderer = renderer;
-    this.renderTarget = this.createTarget(480, 270);
+    this.renderTarget = this.createSceneTarget(480, 270, false);
+    this.bloomTargetA = this.createBloomTarget(160, 90);
+    this.bloomTargetB = this.createBloomTarget(160, 90);
 
-    this.postScene = new THREE.Scene();
     this.postCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    this.quadGeo = new THREE.PlaneGeometry(2, 2);
+
+    this.bloomHMaterial = new THREE.ShaderMaterial({
+      vertexShader: POST_VERTEX,
+      fragmentShader: BLOOM_EXTRACT_H_FRAGMENT,
+      depthTest: false,
+      depthWrite: false,
+      uniforms: {
+        tDiffuse: { value: this.renderTarget.texture },
+        uTexelSize: { value: new THREE.Vector2(1 / 160, 1 / 90) },
+      },
+    });
+    this.bloomHScene = new THREE.Scene();
+    this.bloomHScene.add(new THREE.Mesh(this.quadGeo, this.bloomHMaterial));
+
+    this.bloomVMaterial = new THREE.ShaderMaterial({
+      vertexShader: POST_VERTEX,
+      fragmentShader: BLOOM_V_FRAGMENT,
+      depthTest: false,
+      depthWrite: false,
+      uniforms: {
+        tBloom: { value: this.bloomTargetA.texture },
+        uTexelSize: { value: new THREE.Vector2(1 / 160, 1 / 90) },
+      },
+    });
+    this.bloomVScene = new THREE.Scene();
+    this.bloomVScene.add(new THREE.Mesh(this.quadGeo, this.bloomVMaterial));
 
     this.postMaterial = new THREE.ShaderMaterial({
       vertexShader: POST_VERTEX,
@@ -167,16 +258,20 @@ export class PS1Pipeline {
       depthWrite: false,
       uniforms: {
         tDiffuse: { value: this.renderTarget.texture },
+        tBloom: { value: this.bloomTargetB.texture },
         uResolution: { value: new THREE.Vector2(480, 270) },
         uTime: { value: 0 },
         uGlitch: { value: 0 },
         uDitherStrength: { value: 0.026 },
-        uGrainStrength: { value: 0.036 },
+        uGrainStrength: { value: 0.032 },
+        uColorLevels: { value: 36.0 },
+        uScanlineStrength: { value: 0.34 },
+        uCaScale: { value: 1.0 },
       },
     });
+    this.postScene = new THREE.Scene();
+    this.postScene.add(new THREE.Mesh(this.quadGeo, this.postMaterial));
 
-    const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.postMaterial);
-    this.postScene.add(quad);
     this.resize(window.innerWidth, window.innerHeight);
   }
 
@@ -184,6 +279,27 @@ export class PS1Pipeline {
     this.preset = preset;
     const [sx, sy] = PRESET_SNAP[preset];
     setPS1SnapScale(sx, sy);
+
+    if (preset === 'hd') {
+      this.postMaterial.uniforms.uColorLevels.value = 255.0;
+      this.postMaterial.uniforms.uDitherStrength.value = 0.008;
+      this.postMaterial.uniforms.uGrainStrength.value = 0.018;
+      this.postMaterial.uniforms.uScanlineStrength.value = 0.0;
+      this.postMaterial.uniforms.uCaScale.value = 0.35;
+    } else if (preset === 'dream') {
+      this.postMaterial.uniforms.uColorLevels.value = 54.0;
+      this.postMaterial.uniforms.uDitherStrength.value = 0.018;
+      this.postMaterial.uniforms.uGrainStrength.value = 0.026;
+      this.postMaterial.uniforms.uScanlineStrength.value = 0.22;
+      this.postMaterial.uniforms.uCaScale.value = 0.8;
+    } else {
+      this.postMaterial.uniforms.uColorLevels.value = preset === 'ultra' ? 28.0 : 36.0;
+      this.postMaterial.uniforms.uDitherStrength.value = preset === 'ultra' ? 0.032 : 0.026;
+      this.postMaterial.uniforms.uGrainStrength.value = 0.034;
+      this.postMaterial.uniforms.uScanlineStrength.value = 0.34;
+      this.postMaterial.uniforms.uCaScale.value = 1.0;
+    }
+
     this.resize(window.innerWidth, window.innerHeight);
   }
 
@@ -194,15 +310,37 @@ export class PS1Pipeline {
   public resize(viewportWidth: number, viewportHeight: number): void {
     const safeW = Math.max(1, viewportWidth);
     const safeH = Math.max(1, viewportHeight);
+    const isHd = this.preset === 'hd';
+    const dpr = isHd ? Math.min(window.devicePixelRatio || 1, 1.5) : 1;
+    this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(safeW, safeH, false);
 
     const aspect = safeW / safeH;
-    const targetH = PRESET_HEIGHT[this.preset];
+    const targetH = isHd
+      ? Math.min(PRESET_HEIGHT.hd, Math.max(540, Math.round(safeH * dpr)))
+      : PRESET_HEIGHT[this.preset];
     const targetW = Math.max(160, Math.round(targetH * aspect));
 
+    // Quarter-res bloom buffer gives lush wide halation halos at tiny GPU cost
+    const bloomH = Math.max(72, Math.min(240, Math.round(targetH * 0.35)));
+    const bloomW = Math.max(96, Math.round(bloomH * aspect));
+
     this.renderTarget.dispose();
-    this.renderTarget = this.createTarget(targetW, targetH);
+    this.bloomTargetA.dispose();
+    this.bloomTargetB.dispose();
+
+    this.renderTarget = this.createSceneTarget(targetW, targetH, isHd);
+    this.bloomTargetA = this.createBloomTarget(bloomW, bloomH);
+    this.bloomTargetB = this.createBloomTarget(bloomW, bloomH);
+
+    this.bloomHMaterial.uniforms.tDiffuse.value = this.renderTarget.texture;
+    this.bloomHMaterial.uniforms.uTexelSize.value.set(1 / bloomW, 1 / bloomH);
+
+    this.bloomVMaterial.uniforms.tBloom.value = this.bloomTargetA.texture;
+    this.bloomVMaterial.uniforms.uTexelSize.value.set(1 / bloomW, 1 / bloomH);
+
     this.postMaterial.uniforms.tDiffuse.value = this.renderTarget.texture;
+    this.postMaterial.uniforms.tBloom.value = this.bloomTargetB.texture;
     this.postMaterial.uniforms.uResolution.value.set(targetW, targetH);
   }
 
@@ -211,28 +349,55 @@ export class PS1Pipeline {
     this.postMaterial.uniforms.uTime.value = elapsed;
     this.postMaterial.uniforms.uGlitch.value = this.glitchEnergy;
 
-    // Pass 1: render 3D scene into low-res retro buffer
+    // Pass 1: render 3D scene into offscreen buffer (PS1 low-res OR HD Dream high-res)
     this.renderer.setRenderTarget(this.renderTarget);
     this.renderer.clear();
     this.renderer.render(scene, camera);
 
-    // Pass 2: upscale with PS1 dithering, warm bloom & VHS faded-memory shader
+    // Pass 2: bright extract + horizontal Gaussian halation blur
+    this.renderer.setRenderTarget(this.bloomTargetA);
+    this.renderer.render(this.bloomHScene, this.postCamera);
+
+    // Pass 3: vertical Gaussian halation blur
+    this.renderer.setRenderTarget(this.bloomTargetB);
+    this.renderer.render(this.bloomVScene, this.postCamera);
+
+    // Pass 4: final composite with warm halation, filmic grading, dithering & VHS grain
     this.renderer.setRenderTarget(null);
     this.renderer.render(this.postScene, this.postCamera);
   }
 
   public dispose(): void {
     this.renderTarget.dispose();
+    this.bloomTargetA.dispose();
+    this.bloomTargetB.dispose();
+    this.quadGeo.dispose();
+    this.bloomHMaterial.dispose();
+    this.bloomVMaterial.dispose();
     this.postMaterial.dispose();
   }
 
-  private createTarget(width: number, height: number): THREE.WebGLRenderTarget {
+  private createSceneTarget(width: number, height: number, smooth: boolean): THREE.WebGLRenderTarget {
+    const filter = smooth ? THREE.LinearFilter : THREE.NearestFilter;
+    const isWebGL2 = this.renderer.capabilities.isWebGL2;
     return new THREE.WebGLRenderTarget(width, height, {
-      minFilter: THREE.NearestFilter,
-      magFilter: THREE.NearestFilter,
+      minFilter: filter,
+      magFilter: filter,
       format: THREE.RGBAFormat,
-      type: THREE.UnsignedByteType,
+      type: isWebGL2 ? THREE.HalfFloatType : THREE.UnsignedByteType,
       depthBuffer: true,
+      stencilBuffer: false,
+    });
+  }
+
+  private createBloomTarget(width: number, height: number): THREE.WebGLRenderTarget {
+    const isWebGL2 = this.renderer.capabilities.isWebGL2;
+    return new THREE.WebGLRenderTarget(width, height, {
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      format: THREE.RGBAFormat,
+      type: isWebGL2 ? THREE.HalfFloatType : THREE.UnsignedByteType,
+      depthBuffer: false,
       stencilBuffer: false,
     });
   }

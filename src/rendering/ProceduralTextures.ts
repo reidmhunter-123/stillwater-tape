@@ -47,6 +47,13 @@ export interface TextureBundle {
   rustMetal: THREE.CanvasTexture;
   polaroid: THREE.CanvasTexture;
   cassetteLabel: THREE.CanvasTexture;
+  stoneMasonry: THREE.CanvasTexture;
+  snowGround: THREE.CanvasTexture;
+  shojiLattice: THREE.CanvasTexture;
+  zenPlaster: THREE.CanvasTexture;
+  trainSteel: THREE.CanvasTexture;
+  velvetFabric: THREE.CanvasTexture;
+  stationSign: THREE.CanvasTexture;
   dispose: () => void;
 }
 
@@ -345,6 +352,199 @@ export function createProceduralTextures(): TextureBundle {
     return track(finalizeTexture(canvas, 1, 1));
   })();
 
+  // 12. Weathered River-Stone Masonry & Hearth Soot (64x64)
+  const stoneMasonry = (() => {
+    const { canvas, ctx } = createPixelCanvas(64);
+    const rand = seededRandom(512);
+    ctx.fillStyle = '#24272d';
+    ctx.fillRect(0, 0, 64, 64);
+
+    for (let row = 0; row < 4; row++) {
+      const y = row * 16;
+      const offset = (row % 2) * 10;
+      for (let col = -1; col < 4; col++) {
+        const x = col * 20 + offset;
+        const w = 18;
+        const h = 14;
+        const base = 66 + Math.floor((rand() - 0.5) * 26);
+        const warm = Math.floor((rand() - 0.5) * 8);
+        ctx.fillStyle = `rgb(${base + warm},${base + 2},${base + 6 - warm})`;
+        ctx.fillRect(x + 1, y + 1, w, h);
+        // Top highlight edge + bottom mortar shadow
+        ctx.fillStyle = `rgba(210, 215, 224, 0.12)`;
+        ctx.fillRect(x + 2, y + 1, w - 2, 2);
+        ctx.fillStyle = `rgba(12, 14, 18, 0.35)`;
+        ctx.fillRect(x + 1, y + h - 1, w, 2);
+        // Fine mineral grain speckles
+        for (let s = 0; s < 10; s++) {
+          const v = rand() > 0.5 ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.16)';
+          ctx.fillStyle = v;
+          ctx.fillRect(x + 2 + Math.floor(rand() * (w - 3)), y + 2 + Math.floor(rand() * (h - 3)), 2, 1);
+        }
+      }
+    }
+    return track(finalizeTexture(canvas, 2, 2));
+  })();
+
+  // 13. Wind-Swept Midnight Snow Ground with Frost Sparkle (64x64)
+  const snowGround = (() => {
+    const { canvas, ctx } = createPixelCanvas(64);
+    const rand = seededRandom(614);
+    ctx.fillStyle = '#a2b7cf';
+    ctx.fillRect(0, 0, 64, 64);
+
+    // Subtle undulating pale-indigo wind drift bands
+    for (let y = 0; y < 64; y++) {
+      const wave = Math.sin((y / 64) * Math.PI * 4) * 9;
+      const r = Math.round(156 + wave);
+      const g = Math.round(176 + wave);
+      const b = Math.round(199 + wave * 0.9);
+      ctx.fillStyle = `rgb(${r},${g},${b})`;
+      ctx.fillRect(0, y, 64, 1);
+    }
+    // Soft blue-grey drift pockets & tiny moonlit frost crystal glints
+    for (let i = 0; i < 160; i++) {
+      const gx = Math.floor(rand() * 64);
+      const gy = Math.floor(rand() * 64);
+      if (rand() > 0.82) {
+        ctx.fillStyle = 'rgba(242, 248, 255, 0.72)';
+        ctx.fillRect(gx, gy, 1, 1);
+      } else {
+        ctx.fillStyle = rand() > 0.5 ? 'rgba(116, 138, 168, 0.28)' : 'rgba(210, 224, 240, 0.22)';
+        ctx.fillRect(gx, gy, 3 + Math.floor(rand() * 5), 1);
+      }
+    }
+    return track(finalizeTexture(canvas, 18, 14));
+  })();
+
+  // 14. Warm Backlit Shoji Paper Lattice Screen (64x64)
+  const shojiLattice = (() => {
+    const { canvas, ctx } = createPixelCanvas(64);
+    const rand = seededRandom(719);
+    // Warm cream mulberry paper base with subtle vertical amber glow gradient
+    const grad = ctx.createLinearGradient(0, 0, 0, 64);
+    grad.addColorStop(0, '#c6995d');
+    grad.addColorStop(0.55, '#e2b979');
+    grad.addColorStop(1, '#a97d48');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 64, 64);
+
+    // Soft organic paper fibers
+    for (let i = 0; i < 65; i++) {
+      ctx.fillStyle = rand() > 0.5 ? 'rgba(255,244,218,0.14)' : 'rgba(92,58,28,0.12)';
+      ctx.fillRect(Math.floor(rand() * 62), Math.floor(rand() * 62), 3, 1);
+    }
+    // Dark cedar Kumiko wooden lattice grid
+    ctx.fillStyle = '#3b2b20';
+    for (const x of [0, 16, 32, 48, 62]) {
+      ctx.fillRect(x, 0, 2, 64);
+    }
+    for (const y of [0, 16, 32, 48, 62]) {
+      ctx.fillRect(0, y, 64, 2);
+    }
+    return track(finalizeTexture(canvas, 1, 1));
+  })();
+
+  // 15. Weathered Zen Courtyard Plaster Wall with Damp Moss Base (64x64)
+  const zenPlaster = (() => {
+    const { canvas, ctx } = createPixelCanvas(64);
+    const rand = seededRandom(823);
+    ctx.fillStyle = '#50565d';
+    ctx.fillRect(0, 0, 64, 64);
+
+    for (let i = 0; i < 240; i++) {
+      const x = Math.floor(rand() * 64);
+      const y = Math.floor(rand() * 64);
+      const shade = 74 + Math.floor((rand() - 0.5) * 20);
+      ctx.fillStyle = `rgb(${shade},${shade + 4},${shade + 9})`;
+      ctx.fillRect(x, y, 2 + Math.floor(rand() * 4), 2);
+    }
+    // Subtle dark damp moss staining along lower plaster skirt
+    const damp = ctx.createLinearGradient(0, 42, 0, 64);
+    damp.addColorStop(0, 'rgba(24, 34, 28, 0)');
+    damp.addColorStop(1, 'rgba(22, 34, 26, 0.58)');
+    ctx.fillStyle = damp;
+    ctx.fillRect(0, 42, 64, 22);
+    return track(finalizeTexture(canvas, 6, 1));
+  })();
+
+  // 16. Vintage Painted Midnight-Pine Steel Coach Siding with Rivet Seam (64x64)
+  const trainSteel = (() => {
+    const { canvas, ctx } = createPixelCanvas(64);
+    const rand = seededRandom(931);
+    ctx.fillStyle = '#293a36';
+    ctx.fillRect(0, 0, 64, 64);
+
+    // Subtle weathered metallic brush lines
+    for (let i = 0; i < 90; i++) {
+      ctx.fillStyle = rand() > 0.5 ? 'rgba(190, 215, 205, 0.06)' : 'rgba(8, 14, 14, 0.14)';
+      ctx.fillRect(Math.floor(rand() * 64), Math.floor(rand() * 64), 8 + Math.floor(rand() * 14), 1);
+    }
+    // Warm tarnished brass pinstripe & steel seam
+    ctx.fillStyle = '#9f7f44';
+    ctx.fillRect(0, 28, 64, 3);
+    ctx.fillStyle = '#182220';
+    ctx.fillRect(0, 31, 64, 2);
+    // Tiny rivets along panel seam
+    ctx.fillStyle = 'rgba(215, 226, 220, 0.22)';
+    for (let rx = 4; rx < 64; rx += 8) {
+      ctx.fillRect(rx, 25, 2, 2);
+      ctx.fillRect(rx, 35, 2, 2);
+    }
+    return track(finalizeTexture(canvas, 4, 1));
+  })();
+
+  // 17. Deep Burgundy Tufted Velvet Weave (64x64)
+  const velvetFabric = (() => {
+    const { canvas, ctx } = createPixelCanvas(64);
+    const rand = seededRandom(1041);
+    ctx.fillStyle = '#6c2127';
+    ctx.fillRect(0, 0, 64, 64);
+
+    for (let y = 0; y < 64; y += 2) {
+      for (let x = 0; x < 64; x += 2) {
+        const d = Math.floor((rand() - 0.5) * 18);
+        ctx.fillStyle = `rgb(${106 + d},${32 + Math.floor(d * 0.4)},${39 + Math.floor(d * 0.4)})`;
+        ctx.fillRect(x, y, 2, 2);
+      }
+    }
+    // Subtle diamond tufting dimples
+    ctx.fillStyle = 'rgba(26, 6, 10, 0.38)';
+    for (let ty = 8; ty < 64; ty += 16) {
+      for (let tx = 8; tx < 64; tx += 16) {
+        ctx.fillRect(tx, ty, 2, 2);
+      }
+    }
+    return track(finalizeTexture(canvas, 2, 2));
+  })();
+
+  // 18. Weathered Painted Timber Station Signboard ("STILLWATER") (256x64)
+  const stationSign = (() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 64;
+    const ctx = canvas.getContext('2d')!;
+    ctx.fillStyle = '#25211e';
+    ctx.fillRect(0, 0, 256, 64);
+    // Outer worn brass border
+    ctx.strokeStyle = '#bfa065';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(5, 5, 246, 54);
+    // Crisp vintage station lettering
+    ctx.fillStyle = '#efe0be';
+    ctx.font = 'bold 26px "Courier New", monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('STILLWATER', 128, 30);
+    ctx.fillStyle = 'rgba(241, 178, 102, 0.72)';
+    ctx.font = '10px "Courier New", monospace';
+    ctx.fillText('NORTH LINE · ELEV. 1,420 FT', 128, 49);
+    const tex = finalizeTexture(canvas, 1, 1);
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    return track(tex);
+  })();
+
   return {
     dockWood,
     pilingWood,
@@ -357,6 +557,13 @@ export function createProceduralTextures(): TextureBundle {
     rustMetal,
     polaroid,
     cassetteLabel,
+    stoneMasonry,
+    snowGround,
+    shojiLattice,
+    zenPlaster,
+    trainSteel,
+    velvetFabric,
+    stationSign,
     dispose: () => {
       for (const tex of created) {
         tex.dispose();

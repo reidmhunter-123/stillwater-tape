@@ -8,6 +8,7 @@ import type {
   WalkableResult,
   WorldShiftState,
 } from '../core/types';
+import { createContactShadow, createLightHalo } from '../rendering/AtmosphereProps';
 import { applyPS1VertexSnap } from '../rendering/PS1Material';
 import { createProceduralTextures, type TextureBundle } from '../rendering/ProceduralTextures';
 
@@ -350,6 +351,23 @@ export class SunsetBeachScene implements LiminalScene {
   private rippleCursor = 0;
   private elapsedCache = 0;
 
+  // Living coastal details: silhouetted gliding seabirds, surf mist puffs & wet-sand footprints
+  private readonly seabirds: {
+    group: THREE.Group;
+    leftWing: THREE.Mesh;
+    rightWing: THREE.Mesh;
+    offsetX: number;
+    y: number;
+    z: number;
+    speed: number;
+    phase: number;
+  }[] = [];
+  private readonly spraySprites: { sprite: THREE.Sprite; offsetX: number; z: number; phase: number }[] = [];
+  private readonly sandFootprints: THREE.Mesh[] = [];
+  private readonly footprintGroup = new THREE.Group();
+  private sandFootprintCursor = 0;
+  private sandFootprintLeft = false;
+
   // Dynamic interactables
   private readonly callbacks: SunsetBeachCallbacks;
   private readonly driftwoodInteractable: InteractableTarget;
@@ -493,7 +511,9 @@ export class SunsetBeachScene implements LiminalScene {
     );
     glintRing.rotation.x = -Math.PI / 2;
     glintRing.position.y = 0.03;
-    this.tideFindMesh.add(glintCore, glintRing);
+    const tideHalo = createLightHalo(0xffd084, 0.9, 0.48);
+    tideHalo.position.y = 0.14;
+    this.tideFindMesh.add(glintCore, glintRing, tideHalo);
     this.tideFindMesh.visible = false;
     this.scene.add(this.tideFindMesh);
 
@@ -501,6 +521,8 @@ export class SunsetBeachScene implements LiminalScene {
     for (let c = -1; c <= 1; c++) {
       this.chunks.push(this.buildCoastalChunk(c));
     }
+    this.scene.add(this.footprintGroup);
+    this.buildCoastalLivingDetails();
 
     // 6. Optional Coastal Dusk Rain Streaks
     const rainCount = 480;
@@ -658,6 +680,37 @@ export class SunsetBeachScene implements LiminalScene {
   }
 
   /**
+   * Stamps subtle dark depressions in the wet twilight sand behind the player as they stroll along the coast.
+   */
+  public leaveSandFootprint(pos: THREE.Vector3, yaw: number): void {
+    this.sandFootprintLeft = !this.sandFootprintLeft;
+    const sideOffset = this.sandFootprintLeft ? -0.14 : 0.14;
+    const fx = pos.x + Math.cos(yaw) * sideOffset;
+    const fz = pos.z - Math.sin(yaw) * sideOffset;
+    const fy = this.getSandHeight(fx, fz) + 0.015;
+
+    let print = this.sandFootprints[this.sandFootprintCursor];
+    if (!print) {
+      const geo = new THREE.PlaneGeometry(0.13, 0.28);
+      geo.rotateX(-Math.PI / 2);
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0x261518,
+        transparent: true,
+        opacity: 0.42,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+      });
+      print = new THREE.Mesh(geo, mat);
+      this.sandFootprints[this.sandFootprintCursor] = print;
+      this.footprintGroup.add(print);
+    }
+    print.position.set(fx, fy, fz);
+    print.rotation.y = yaw;
+    this.sandFootprintCursor = (this.sandFootprintCursor + 1) % 56;
+  }
+
+  /**
    * Smooth coastal drift camera path centered around the player's current X along the infinite beach!
    */
   public getDriftWaypoints(anchorX = 0): DriftWaypoint[] {
@@ -769,6 +822,30 @@ export class SunsetBeachScene implements LiminalScene {
         this.getSandHeight(chunk.group.position.x + chunk.bottleLocalX, chunk.bottleGroup.position.z) + 0.08;
     }
 
+    // Gliding silhouetted seabirds high across the twilight sun horizon
+    for (const b of this.seabirds) {
+      b.offsetX += b.speed * dt;
+      if (b.offsetX > 52) b.offsetX -= 104;
+      const flap = Math.sin(elapsed * 3.4 + b.phase) * 0.42;
+      b.leftWing.rotation.z = 0.22 + flap;
+      b.rightWing.rotation.z = -0.22 - flap;
+      b.group.position.set(
+        playerPos.x + b.offsetX,
+        b.y + Math.sin(elapsed * 0.7 + b.phase) * 0.65,
+        b.z
+      );
+    }
+
+    // Subtle sunlit sea-spray mist drifting along breaking surf
+    for (const s of this.spraySprites) {
+      s.sprite.position.set(
+        playerPos.x + s.offsetX + Math.sin(elapsed * 0.22 + s.phase) * 2.5,
+        0.75 + Math.sin(elapsed * 0.72 + s.phase) * 0.2,
+        s.z
+      );
+      s.sprite.material.opacity = 0.09 + 0.06 * (0.5 + 0.5 * Math.sin(elapsed * 0.72 + s.phase));
+    }
+
     // Snap dynamic driftwood & sea-glass bottle interactables to the center chunk nearest the player
     const midChunk = this.chunks[1];
     const dwX = midChunk.group.position.x + midChunk.driftwoodLocalX;
@@ -840,13 +917,17 @@ export class SunsetBeachScene implements LiminalScene {
       new THREE.MeshLambertMaterial({ color: 0x5c4f3e, side: THREE.DoubleSide })
     );
 
-    // 1. Weathered bleached driftwood log near the shore (sittable!)
+    // 1. Weathered bleached driftwood log near the shore (sittable!) + grounded sand contact shadow
     const driftwoodLocalX = 3.8;
     const dwLog = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.32, 3.4, 7), driftwoodMat);
     dwLog.rotation.z = Math.PI / 2;
     dwLog.rotation.y = 0.14;
-    dwLog.position.set(driftwoodLocalX, this.getSandHeight(driftwoodLocalX, 4.9) + 0.18, 4.9);
-    group.add(dwLog);
+    const dwY = this.getSandHeight(driftwoodLocalX, 4.9);
+    dwLog.position.set(driftwoodLocalX, dwY + 0.18, 4.9);
+    const dwShadow = createContactShadow(2.05, 0.65, 0.45);
+    dwShadow.position.set(driftwoodLocalX, dwY + 0.025, 4.9);
+    dwShadow.rotation.y = 0.14;
+    group.add(dwLog, dwShadow);
 
     // 2. Forgotten half-submerged old wooden pier pilings marching out into the sunset surf
     const pierX = -15.5;
@@ -897,7 +978,9 @@ export class SunsetBeachScene implements LiminalScene {
     bCork.position.x = 0.23;
     const bPaper = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.026, 0.17, 5), noteMat);
     bPaper.rotation.z = Math.PI / 2;
-    bottleGroup.add(bBody, bNeck, bCork, bPaper);
+    const bGleam = createLightHalo(0x88eed8, 0.62, 0.34);
+    bGleam.position.set(0, 0.08, 0);
+    bottleGroup.add(bBody, bNeck, bCork, bPaper, bGleam);
     bottleGroup.rotation.y = 0.45;
     bottleGroup.position.set(bottleLocalX, this.getSandHeight(bottleLocalX, 2.05) + 0.08, 2.05);
     group.add(bottleGroup);
@@ -929,5 +1012,42 @@ export class SunsetBeachScene implements LiminalScene {
       bottleGroup,
       grassMeshes,
     };
+  }
+
+  private buildCoastalLivingDetails(): void {
+    // 1. Six silhouetted coastal seabirds gliding slowly across the golden twilight horizon
+    const birdMat = new THREE.MeshBasicMaterial({ color: 0x24131c, side: THREE.DoubleSide });
+    const wingGeo = new THREE.PlaneGeometry(0.55, 0.14);
+    for (let i = 0; i < 6; i++) {
+      const group = new THREE.Group();
+      const leftWing = new THREE.Mesh(wingGeo, birdMat);
+      leftWing.position.x = -0.25;
+      const rightWing = new THREE.Mesh(wingGeo, birdMat);
+      rightWing.position.x = 0.25;
+      group.add(leftWing, rightWing);
+      this.scene.add(group);
+      this.seabirds.push({
+        group,
+        leftWing,
+        rightWing,
+        offsetX: -46 + i * 17,
+        y: 8.5 + (i % 3) * 2.4,
+        z: -32 - (i % 4) * 7.5,
+        speed: 1.8 + (i % 3) * 0.45,
+        phase: i * 1.35,
+      });
+    }
+
+    // 2. Soft sunlit sea-spray mist veils hovering gently above the shallow surf zone
+    for (let i = 0; i < 8; i++) {
+      const sprite = createLightHalo(0xffad78, 7.5, 0.12);
+      this.scene.add(sprite);
+      this.spraySprites.push({
+        sprite,
+        offsetX: -28 + i * 8,
+        z: -3.2 - (i % 3) * 2.2,
+        phase: i * 0.9,
+      });
+    }
   }
 }

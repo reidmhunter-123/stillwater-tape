@@ -19,7 +19,7 @@ export type RelicId =
 
 export type SceneId = 'dark-lake' | 'zen-garden' | 'sunset-beach' | 'snow-station';
 
-export type ResolutionPreset = 'ultra' | 'classic' | 'dream';
+export type ResolutionPreset = 'ultra' | 'classic' | 'dream' | 'hd';
 
 export type TapePresetId = 'noir' | 'lofiRhodes' | 'liminalDrone' | 'dinerJazz';
 

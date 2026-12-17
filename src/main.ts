@@ -443,6 +443,8 @@ class StillwaterApp {
       this.audio.playFootstep(step.surface);
       if (this.activeSceneId === 'snow-station' && step.surface === 'snow') {
         this.snowScene.leaveSnowFootprint(step.position, this.player.yaw);
+      } else if (this.activeSceneId === 'sunset-beach') {
+        this.beachScene.leaveSandFootprint(step.position, this.player.yaw);
       }
     });
     const spawn = this.lakeScene.getSpawnPoint();

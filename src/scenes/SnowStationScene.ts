@@ -8,6 +8,13 @@ import type {
   WalkableResult,
   WorldShiftState,
 } from '../core/types';
+import {
+  createContactShadow,
+  createDistantMountainRing,
+  createGroundLightPool,
+  createLightHalo,
+  createVolumetricCone,
+} from '../rendering/AtmosphereProps';
 import { applyPS1VertexSnap } from '../rendering/PS1Material';
 import { createProceduralTextures, type TextureBundle } from '../rendering/ProceduralTextures';
 
@@ -106,6 +113,9 @@ export class SnowStationScene implements LiminalScene {
   private readonly ticketMesh: THREE.Mesh;
   private readonly payphoneBoothLight: THREE.PointLight;
   private readonly payphoneGlowMat: THREE.MeshBasicMaterial;
+  private readonly payphoneHalo: THREE.Sprite;
+  private readonly lampHalos: THREE.Sprite[] = [];
+  private readonly locoSteam: { mesh: THREE.Mesh; life: number; maxLife: number }[] = [];
   private readonly trainStubMesh: THREE.Group;
   private readonly trainSpectaclesMesh: THREE.Group;
   private readonly trainFinalNoteMesh: THREE.Group;
@@ -206,7 +216,8 @@ export class SnowStationScene implements LiminalScene {
     });
     this.scene.add(new THREE.Mesh(new THREE.SphereGeometry(150, 18, 12), skyMat));
 
-    // 3. Endless snow-blanketed ground & frosted steel railroad tracks
+    // 3. Endless snow-blanketed ground, frosted steel railroad tracks & distant winter mountains
+    this.scene.add(createDistantMountainRing(115, 24, 0x1b293b, 2.7));
     this.buildSnowGroundAndTracks();
 
     // 4. Snowbound timber station platform, waiting shelter, lamps, payphone, bell & ticket
@@ -214,6 +225,7 @@ export class SnowStationScene implements LiminalScene {
     this.ticketMesh = stationRefs.ticketMesh;
     this.payphoneBoothLight = stationRefs.payphoneBoothLight;
     this.payphoneGlowMat = stationRefs.payphoneGlowMat;
+    this.payphoneHalo = stationRefs.payphoneHalo;
     this.stationGroup.add(this.footprintGroup);
     this.scene.add(this.stationGroup);
 
@@ -699,6 +711,9 @@ export class SnowStationScene implements LiminalScene {
     for (let i = 0; i < this.stationLampLights.length; i++) {
       const flick = 0.91 + Math.sin(elapsed * 3.8 + i * 2.2) * 0.05 + Math.cos(elapsed * 14.5 + i) * 0.025;
       this.stationLampLights[i].intensity = 5.2 * flick;
+      if (this.lampHalos[i]) {
+        this.lampHalos[i].material.opacity = 0.52 * flick;
+      }
     }
     for (let i = 0; i < this.trainLamps.length; i++) {
       const f = 0.94 + Math.sin(elapsed * 2.4 + i) * 0.04;
@@ -744,9 +759,29 @@ export class SnowStationScene implements LiminalScene {
       const blink = 0.5 + 0.5 * Math.sin(elapsed * 14.0);
       this.payphoneBoothLight.intensity = 1.6 + blink * 2.8;
       this.payphoneGlowMat.color.setHex(blink > 0.5 ? 0xffd288 : 0x9ec4d8);
+      this.payphoneHalo.material.color.setHex(blink > 0.5 ? 0xffd288 : 0x9ec8e2);
+      this.payphoneHalo.material.opacity = 0.36 + blink * 0.28;
     } else {
       this.payphoneBoothLight.intensity = 1.6;
       this.payphoneGlowMat.color.setHex(0x9ec4d8);
+      this.payphoneHalo.material.color.setHex(0x9ec8e2);
+      this.payphoneHalo.material.opacity = 0.32;
+    }
+
+    // Billowing vintage locomotive steam puffs rising into the snowy dark (streams back while moving!)
+    const speedRatioNow = Math.min(1, this.trainSpeed / 18.0);
+    for (const puff of this.locoSteam) {
+      puff.life += dt;
+      if (puff.life >= puff.maxLife) {
+        puff.life = 0;
+        puff.mesh.position.set(16.0 + (Math.random() - 0.5) * 0.25, 3.55, (Math.random() - 0.5) * 0.22);
+      }
+      const p = puff.life / puff.maxLife;
+      puff.mesh.position.y += dt * (1.25 - speedRatioNow * 0.45);
+      puff.mesh.position.x -= dt * (0.45 + speedRatioNow * 11.5);
+      puff.mesh.position.z += Math.sin(elapsed * 1.6 + puff.maxLife * 5) * 0.14 * dt;
+      puff.mesh.scale.setScalar(0.45 + p * 2.4);
+      (puff.mesh.material as THREE.MeshBasicMaterial).opacity = Math.sin(p * Math.PI) * 0.24;
     }
 
     // Gently re-fog the cleared train window over time while riding through the winter dark
@@ -1045,7 +1080,7 @@ export class SnowStationScene implements LiminalScene {
 
   private buildSnowGroundAndTracks(): void {
     const snowMat = applyPS1VertexSnap(
-      new THREE.MeshLambertMaterial({ color: 0x9aaec6 })
+      new THREE.MeshLambertMaterial({ map: this.textures.snowGround, color: 0xc2d2e4 })
     );
     const ground = new THREE.Mesh(new THREE.PlaneGeometry(240, 140, 28, 20), snowMat);
     ground.rotation.x = -Math.PI / 2;
@@ -1086,6 +1121,7 @@ export class SnowStationScene implements LiminalScene {
     ticketMesh: THREE.Mesh;
     payphoneBoothLight: THREE.PointLight;
     payphoneGlowMat: THREE.MeshBasicMaterial;
+    payphoneHalo: THREE.Sprite;
   } {
     const timberMat = applyPS1VertexSnap(
       new THREE.MeshLambertMaterial({ map: this.textures.dockWood, color: 0x8f857d })
@@ -1142,25 +1178,42 @@ export class SnowStationScene implements LiminalScene {
     roofSnow.rotation.x = 0.14;
     this.stationGroup.add(roofSnow);
 
-    // Warm station sign above eaves ("STILLWATER")
-    const signBoard = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.42, 0.1), darkWoodMat);
+    // Painted weathered timber station sign above eaves ("STILLWATER")
+    const signBoard = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.52, 0.1), darkWoodMat);
     signBoard.position.set(0, 3.22, -0.18);
-    this.stationGroup.add(signBoard);
+    const signFace = new THREE.Mesh(
+      new THREE.PlaneGeometry(2.68, 0.44),
+      new THREE.MeshBasicMaterial({ map: this.textures.stationSign })
+    );
+    signFace.position.set(0, 3.22, -0.24);
+    signFace.rotation.y = Math.PI;
+    const signFaceBack = new THREE.Mesh(
+      new THREE.PlaneGeometry(2.68, 0.44),
+      new THREE.MeshBasicMaterial({ map: this.textures.stationSign })
+    );
+    signFaceBack.position.set(0, 3.22, -0.12);
+    this.stationGroup.add(signBoard, signFace, signFaceBack);
 
-    // Warm glowing shelter ceiling bulb
+    // Warm glowing shelter ceiling bulb + soft mist halo + floor glow pool
     const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.11, 6, 5), lampGlowMat);
     bulb.position.set(0, 3.15, 1.15);
-    this.stationGroup.add(bulb);
+    const bulbHalo = createLightHalo(0xffbd68, 1.85, 0.42);
+    bulbHalo.position.set(0, 3.12, 1.15);
+    const shelterPool = createGroundLightPool(0xffa44a, 2.9, 2.2, 0.22);
+    shelterPool.position.set(0, 0.64, 1.15);
+    this.stationGroup.add(bulb, bulbHalo, shelterPool);
     const shelterLight = new THREE.PointLight(0xffa44a, 4.8, 13, 1.45);
     shelterLight.position.set(0, 2.95, 1.1);
     this.stationGroup.add(shelterLight);
 
-    // Frosted Wooden Waiting Bench (left side of shelter)
+    // Frosted Wooden Waiting Bench (left side of shelter) + grounded shadow
     const benchSeat = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.1, 0.58), timberMat);
     benchSeat.position.set(-1.75, 1.08, 1.5);
     const benchBack = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.45, 0.08), timberMat);
     benchBack.position.set(-1.75, 1.36, 1.76);
-    this.stationGroup.add(benchSeat, benchBack);
+    const benchShadow = createContactShadow(1.3, 0.55, 0.48);
+    benchShadow.position.set(-1.75, 0.635, 1.52);
+    this.stationGroup.add(benchSeat, benchBack, benchShadow);
 
     // Ticket Counter Ledge + Glinting Frosted Train Ticket (right side of shelter)
     const ledge = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.1, 0.5), timberMat);
@@ -1180,7 +1233,7 @@ export class SnowStationScene implements LiminalScene {
     ticketMesh.position.set(1.8, 1.38, 1.65);
     this.stationGroup.add(ticketMesh);
 
-    // ---- Two Flickering Sodium-Amber Platform Streetlamps ----
+    // ---- Two Flickering Sodium-Amber Platform Streetlamps + Volumetric Fog Light Cones ----
     for (const lx of [-6.2, 6.2]) {
       const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.1, 3.8, 6), metalMat);
       pole.position.set(lx, 2.5, -1.65);
@@ -1190,8 +1243,15 @@ export class SnowStationScene implements LiminalScene {
       housing.position.set(lx, 4.24, -1.05);
       const light = new THREE.PointLight(0xffa042, 5.2, 18, 1.45);
       light.position.set(lx, 4.05, -1.05);
+      const halo = createLightHalo(0xffb458, 2.6, 0.52);
+      halo.position.set(lx, 4.18, -1.05);
+      const cone = createVolumetricCone(0xffa64a, 0.34, 2.55, 3.65, 0.27);
+      cone.position.set(lx, 2.42, -1.05);
+      const pool = createGroundLightPool(0xffa448, 2.8, 2.6, 0.22);
+      pool.position.set(lx, 0.64, -1.05);
       this.stationLampLights.push(light);
-      this.stationGroup.add(pole, arm, housing, light);
+      this.lampHalos.push(halo);
+      this.stationGroup.add(pole, arm, housing, light, halo, cone, pool);
     }
 
     // ---- Brass Station Signal Bell Post ----
@@ -1221,7 +1281,11 @@ export class SnowStationScene implements LiminalScene {
     boothSnow.position.y = 2.3;
     const payphoneBoothLight = new THREE.PointLight(0x88b8d6, 1.6, 5.5, 1.8);
     payphoneBoothLight.position.set(0, 1.8, -0.4);
-    boothGroup.add(boothBox, boothGlow, boothSnow, payphoneBoothLight);
+    const payphoneHalo = createLightHalo(0x9ec8e2, 1.75, 0.32);
+    payphoneHalo.position.set(0, 1.45, -0.62);
+    const boothShadow = createContactShadow(0.85, 0.85, 0.5);
+    boothShadow.position.y = 0.02;
+    boothGroup.add(boothBox, boothGlow, boothSnow, payphoneBoothLight, payphoneHalo, boothShadow);
     this.stationGroup.add(boothGroup);
 
     // ---- Snow-Laden Pines framing the station clearing (kept cleanly outside the rail corridor!) ----
@@ -1236,7 +1300,7 @@ export class SnowStationScene implements LiminalScene {
       this.stationGroup.add(tree);
     }
 
-    return { ticketMesh, payphoneBoothLight, payphoneGlowMat };
+    return { ticketMesh, payphoneBoothLight, payphoneGlowMat, payphoneHalo };
   }
 
   private buildVintageTrain(): {
@@ -1247,7 +1311,7 @@ export class SnowStationScene implements LiminalScene {
     finalNoteMesh: THREE.Group;
   } {
     const hullMat = applyPS1VertexSnap(
-      new THREE.MeshLambertMaterial({ color: 0x263532 }) // Deep vintage midnight-pine steel coach
+      new THREE.MeshLambertMaterial({ map: this.textures.trainSteel, color: 0x8ea49c })
     );
     const trimMat = applyPS1VertexSnap(
       new THREE.MeshLambertMaterial({ color: 0x9e7d45 }) // Warm brass stripe
@@ -1259,7 +1323,7 @@ export class SnowStationScene implements LiminalScene {
       new THREE.MeshLambertMaterial({ map: this.textures.dockWood, color: 0x6f3430 })
     );
     const velvetMat = applyPS1VertexSnap(
-      new THREE.MeshLambertMaterial({ color: 0x6e2026 })
+      new THREE.MeshLambertMaterial({ map: this.textures.velvetFabric, color: 0xb65258 })
     );
     const roofSnowMat = applyPS1VertexSnap(
       new THREE.MeshLambertMaterial({ color: 0xb8cae0 })
@@ -1474,22 +1538,45 @@ export class SnowStationScene implements LiminalScene {
     const headlight = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.18, 8), bulbMat);
     headlight.rotation.z = Math.PI / 2;
     headlight.position.set(6.45, 2.1, 0);
-    const headCone = new THREE.Mesh(
-      new THREE.ConeGeometry(2.6, 13.5, 10, 1, true),
-      new THREE.MeshBasicMaterial({
-        color: 0xffd58a,
-        transparent: true,
-        opacity: 0.12,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      })
-    );
+    const headCone = createVolumetricCone(0xffd58a, 0.28, 2.6, 13.5, 0.24);
     headCone.rotation.z = Math.PI / 2;
-    headCone.position.set(13.2, 1.8, 0);
+    headCone.position.set(13.2, 2.0, 0);
     const headLightPt = new THREE.PointLight(0xffcc78, 6.5, 24, 1.4);
     headLightPt.position.set(7.5, 2.1, 0);
-    loco.add(locoBody, locoNose, locoRoof, headlight, headCone, headLightPt);
+    const headHalo = createLightHalo(0xffdf9c, 2.8, 0.58);
+    headHalo.position.set(6.55, 2.1, 0);
+    // Smokestack + billowing locomotive steam puffs
+    const stack = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.28, 0.55, 7), darkMetalMat);
+    stack.position.set(3.4, 3.55, 0);
+    loco.add(locoBody, locoNose, locoRoof, headlight, headCone, headLightPt, headHalo, stack);
     this.trainGroup.add(loco);
+
+    // Warm golden light pools spilled onto the snow outside the passenger coach windows + under-train shadow
+    const coachShadow = createContactShadow(7.4, 1.85, 0.58);
+    coachShadow.position.set(0, 0.08, 0);
+    const southWindowPool = createGroundLightPool(0xffb458, 6.2, 2.4, 0.22);
+    southWindowPool.position.set(0, 0.14, 2.6);
+    const northWindowPool = createGroundLightPool(0xffb458, 6.2, 2.4, 0.24);
+    northWindowPool.position.set(0, 0.14, -2.6);
+    this.trainGroup.add(coachShadow, southWindowPool, northWindowPool);
+
+    const steamGeo = new THREE.DodecahedronGeometry(0.28, 0);
+    for (let i = 0; i < 14; i++) {
+      const steamMat = new THREE.MeshBasicMaterial({
+        color: 0xdce6f2,
+        transparent: true,
+        opacity: 0.2,
+        depthWrite: false,
+      });
+      const puff = new THREE.Mesh(steamGeo, steamMat);
+      puff.position.set(16.0 - i * 0.35, 3.55 + i * 0.22, 0);
+      this.trainGroup.add(puff);
+      this.locoSteam.push({
+        mesh: puff,
+        life: (i / 14) * 3.8,
+        maxLife: 3.4 + (i % 4) * 0.45,
+      });
+    }
 
     // ======== 3. Rear Glowing Passenger Coach (x = -13.8) ========
     const rearCar = new THREE.Group();
@@ -1565,7 +1652,7 @@ export class SnowStationScene implements LiminalScene {
 
     // Cross-Scene Echo: Carved stone Toro lanterns glowing out among the snowy pines when lit in the Zen Garden!
     const stoneMat = applyPS1VertexSnap(
-      new THREE.MeshLambertMaterial({ color: 0x626b74, flatShading: true })
+      new THREE.MeshLambertMaterial({ map: this.textures.stoneMasonry, color: 0x9aa4ae })
     );
     const lanternGlowMat = new THREE.MeshBasicMaterial({ color: 0xffd07a });
     for (const lx of [-18, 42]) {
@@ -1580,7 +1667,9 @@ export class SnowStationScene implements LiminalScene {
       cap.position.y = 1.85;
       const glow = new THREE.PointLight(0xffa848, 5.2, 16, 1.4);
       glow.position.y = 1.45;
-      lantern.add(base, shaft, firebox, cap, glow);
+      const halo = createLightHalo(0xffbe64, 2.8, 0.56);
+      halo.position.y = 1.45;
+      lantern.add(base, shaft, firebox, cap, glow, halo);
       lantern.position.set(lx, 0, -10.8);
       lantern.visible = false;
       this.ridingSceneryGroup.add(lantern);

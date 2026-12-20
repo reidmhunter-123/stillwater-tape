@@ -915,14 +915,16 @@ export class ZenGardenScene implements LiminalScene {
     marker.position.set(-3.3, 0.54, 5.42);
     this.scene.add(marker);
 
-    // Found Rake-Pattern Sketchbook resting on the veranda edge
+    // Found Rake-Pattern Sketchbook resting on the veranda edge + subtle inviting gleam
     const sketchBook = new THREE.Mesh(
       new THREE.BoxGeometry(0.36, 0.04, 0.28),
-      applyPS1VertexSnap(new THREE.MeshLambertMaterial({ color: 0xded3bb }))
+      applyPS1VertexSnap(new THREE.MeshLambertMaterial({ color: 0xebe0c4 }))
     );
     sketchBook.position.set(2.05, 0.48, 5.65);
     sketchBook.rotation.y = -0.24;
-    this.scene.add(sketchBook);
+    const sketchHalo = createLightHalo(0xffe0a4, 0.72, 0.34);
+    sketchHalo.position.set(2.05, 0.62, 5.65);
+    this.scene.add(sketchBook, sketchHalo);
 
     // Hanging bronze wind chime (Furin) beneath veranda eaves
     const chimeGroup = new THREE.Group();

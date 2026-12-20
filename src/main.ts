@@ -25,6 +25,7 @@ import {
   keepsakeWhisperLine,
   type KeepsakeDefinition,
 } from './story/keepsakes';
+import { getLockedTrackHint, getSceneGuidePages } from './story/fieldGuides';
 import { SandRakingSystem } from './zen/SandRakingSystem';
 
 class StillwaterApp {
@@ -76,6 +77,12 @@ class StillwaterApp {
   private cabinUnlockedOnce = false;
   private noteIndex = 0;
   private radioIndex = 0;
+  private guidePageIndex: Record<SceneId, number> = {
+    'dark-lake': 0,
+    'zen-garden': 0,
+    'sunset-beach': 0,
+    'snow-station': 0,
+  };
   private cabinTapeQueue: KeepsakeDefinition[] = [];
   private cabinTapeIndex = 0;
   private cabinTapeTimer = 0;
@@ -167,6 +174,7 @@ class StillwaterApp {
         this.audio.playUiClick();
         this.showNotice(lit ? 'Switched on the warm cabin table lamp.' : 'Dimmed the cabin lamp to fireplace embers.');
       },
+      onReadFieldGuide: () => this.handleReadFieldGuide('dark-lake'),
       onBoardRowboat: () => {
         this.fishing.forceStow();
         this.stopCabinTapePlayback();
@@ -219,18 +227,8 @@ class StillwaterApp {
           this.audio.playBambooKnock();
         }
       },
-      onReadSketchPad: (sketchIndex) => {
-        this.audio.playUiClick();
-        const sketches = [
-          'Sketch I · Calm Tide: "Rake slow horizontal lines east-to-west across the open center gravel."',
-          'Sketch II · Still Stone: "Trace slow circles all the way around the tall standing mossy stone on the left."',
-          'Sketch III · Full Courtyard: "Carry your rake across all corners of the white gravel without hurrying."',
-        ];
-        this.tapeDeck.showWhisper(
-          `VERANDA SKETCHBOOK · ${sketchIndex + 1}/3`,
-          sketches[sketchIndex % sketches.length],
-          7600
-        );
+      onReadSketchPad: () => {
+        this.handleReadFieldGuide('zen-garden');
       },
       onLightStoneLantern: (side) => {
         const newlyLit = this.memory.lightZenLantern(side);
@@ -302,6 +300,7 @@ class StillwaterApp {
           this.showNotice('The warm sunset tide washes your letters gently out to sea.');
         }
       },
+      onReadFieldGuide: () => this.handleReadFieldGuide('sunset-beach'),
     });
 
     // Scene 04: Midnight Snowbound Train Stop + Boardable Moving Vintage Train
@@ -412,6 +411,7 @@ class StillwaterApp {
       onWindowFrostCleared: () => {
         this.awardKeepsake('station-frosted-glass', 'beach');
       },
+      onReadFieldGuide: () => this.handleReadFieldGuide('snow-station'),
       onTrainHorn: (distant) => {
         if (this.activeSceneId === 'snow-station' && this.hasEntered) {
           this.audio.playTrainHorn(distant);
@@ -500,6 +500,11 @@ class StillwaterApp {
           this.audio.playBeachMemoryChime();
         }
         this.tapeDeck.showWhisper(keepsake.tag, keepsakeWhisperLine(keepsake), 7200);
+      },
+      onHintLockedTrack: (track) => {
+        this.audio.playUiClick();
+        const hint = getLockedTrackHint(track, Boolean(this.touchInput));
+        this.tapeDeck.showWhisper(hint.title, hint.body, 7800);
       },
     });
 
@@ -1059,6 +1064,20 @@ class StillwaterApp {
       this.memory.getFoundTrackCount(),
       sp.connected && sp.deviceReady && sp.playing
     );
+  }
+
+  private handleReadFieldGuide(sceneId: SceneId): void {
+    this.audio.playUiClick();
+    const pages = getSceneGuidePages(sceneId, this.memory, Boolean(this.touchInput));
+    if (pages.length === 0) return;
+    const idx = this.guidePageIndex[sceneId] % pages.length;
+    const page = pages[idx];
+    this.guidePageIndex[sceneId] = (idx + 1) % pages.length;
+
+    const useKey = this.touchInput ? '[USE]' : '[E]';
+    const suffix =
+      pages.length > 1 ? `  ·  (${idx + 1}/${pages.length} — ${useKey} for next note)` : '';
+    this.tapeDeck.showWhisper(page.title, `${page.body}${suffix}`, 8800);
   }
 
   private handleCabinNote(): void {

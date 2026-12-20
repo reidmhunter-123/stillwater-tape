@@ -157,7 +157,7 @@ body,
   background: radial-gradient(ellipse at center, rgba(6, 10, 16, 0.56) 0%, rgba(6, 10, 16, 0) 78%);
   text-align: center;
   pointer-events: none;
-  z-index: 20;
+  z-index: 35;
   opacity: 0;
   transition: opacity 1.1s ease;
 }
@@ -609,6 +609,19 @@ body,
 
 .relic-row.found:hover {
   background: rgba(241, 168, 89, 0.12);
+}
+
+.relic-row.locked {
+  cursor: pointer;
+}
+
+.relic-row.locked:hover {
+  border-color: rgba(199, 209, 220, 0.28);
+  background: rgba(28, 34, 46, 0.82);
+}
+
+.relic-row.locked .relic-row-tag {
+  color: rgba(199, 209, 220, 0.42);
 }
 
 .tape-section-head {

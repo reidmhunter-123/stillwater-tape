@@ -70,6 +70,7 @@ export interface SnowStationCallbacks {
   onAnswerPayphone: (stage: 'first' | 'second' | 'ambient') => void;
   onCollectTrainKeepsake: (id: 'station-ticket-stub' | 'station-spectacles' | 'station-final-note') => void;
   onWindowFrostCleared: () => void;
+  onReadFieldGuide: () => void;
   onTrainHorn: (distant: boolean) => void;
   onTrainBrake: () => void;
   onTrainMotionAudio: (speedRatio: number, aboard: boolean) => void;
@@ -370,6 +371,14 @@ export class SnowStationScene implements LiminalScene {
         onInteract: () => {
           callbacks.onInteractBenchSit(new THREE.Vector3(-1.85, 0.72, 1.38), 0);
         },
+      },
+      {
+        id: 'snow-field-guide',
+        label: '[E] Read station notice board',
+        sublabel: 'Pinned timetables & winter notes inside the shelter',
+        position: new THREE.Vector3(0.0, 1.85, 2.15),
+        radius: 2.6,
+        onInteract: () => callbacks.onReadFieldGuide(),
       },
       {
         id: 'snow-bell',
@@ -1214,6 +1223,33 @@ export class SnowStationScene implements LiminalScene {
     const benchShadow = createContactShadow(1.3, 0.55, 0.48);
     benchShadow.position.set(-1.75, 0.635, 1.52);
     this.stationGroup.add(benchSeat, benchBack, benchShadow);
+
+    // Framed Station Notice Board mounted on the center inner shelter wall (in-world field guide!)
+    const boardFrame = new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.74, 0.06), darkWoodMat);
+    boardFrame.position.set(0.0, 1.85, 2.24);
+    const boardBack = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.92, 0.6),
+      new THREE.MeshLambertMaterial({ color: 0x3b2f26 })
+    );
+    boardBack.position.set(0.0, 1.85, 2.205);
+    boardBack.rotation.y = Math.PI;
+    const noticeCardA = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.32, 0.38),
+      new THREE.MeshBasicMaterial({ color: 0xf0e4c8 })
+    );
+    noticeCardA.position.set(-0.22, 1.87, 2.195);
+    noticeCardA.rotation.y = Math.PI;
+    noticeCardA.rotation.z = 0.05;
+    const noticeCardB = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.34, 0.32),
+      new THREE.MeshBasicMaterial({ color: 0xffe2a8 })
+    );
+    noticeCardB.position.set(0.2, 1.82, 2.195);
+    noticeCardB.rotation.y = Math.PI;
+    noticeCardB.rotation.z = -0.06;
+    const boardHalo = createLightHalo(0xffd692, 1.05, 0.3);
+    boardHalo.position.set(0.0, 1.85, 2.1);
+    this.stationGroup.add(boardFrame, boardBack, noticeCardA, noticeCardB, boardHalo);
 
     // Ticket Counter Ledge + Glinting Frosted Train Ticket (right side of shelter)
     const ledge = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.1, 0.5), timberMat);

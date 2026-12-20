@@ -27,6 +27,7 @@ const RES_LABELS: Record<ResolutionPreset, string> = {
 export interface TapeDeckCallbacks {
   onClose: () => void;
   onReplayKeepsake: (keepsake: KeepsakeDefinition) => void;
+  onHintLockedTrack?: (track: number) => void;
 }
 
 /**
@@ -440,13 +441,18 @@ export class PocketTapeDeckUI {
 
       const tag = document.createElement('span');
       tag.className = 'relic-row-tag';
-      tag.textContent = found ? 'PLAY ▸' : '';
+      tag.textContent = found ? 'PLAY ▸' : 'HINT ?';
 
       row.append(main, tag);
       if (found && keepsake) {
         row.title = keepsake.tag;
         row.addEventListener('click', () => {
           this.callbacks.onReplayKeepsake(keepsake);
+        });
+      } else {
+        row.title = 'Click for a spoiler-free hint on how to find this track';
+        row.addEventListener('click', () => {
+          this.callbacks.onHintLockedTrack?.(track);
         });
       }
       this.relicList.appendChild(row);

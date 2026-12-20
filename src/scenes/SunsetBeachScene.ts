@@ -294,12 +294,14 @@ export interface SunsetBeachCallbacks {
   onUncorkBottle: () => void;
   onBeachcombTideFind: () => void;
   onSandWritingWashedAway: () => void;
+  onReadFieldGuide: () => void;
 }
 
 interface CoastalChunk {
   group: THREE.Group;
   chunkIndex: number;
   driftwoodLocalX: number;
+  guideLocalX: number;
   bottleLocalX: number;
   bottleGroup: THREE.Group;
   grassMeshes: { mesh: THREE.Object3D; phase: number }[];
@@ -371,9 +373,11 @@ export class SunsetBeachScene implements LiminalScene {
   // Dynamic interactables
   private readonly callbacks: SunsetBeachCallbacks;
   private readonly driftwoodInteractable: InteractableTarget;
+  private readonly guideInteractable: InteractableTarget;
   private readonly bottleInteractable: InteractableTarget;
   private readonly tideCombInteractable: InteractableTarget;
   private readonly driftwoodWorldPos = new THREE.Vector3(3.5, 0.35, 4.4);
+  private readonly guideWorldPos = new THREE.Vector3(1.65, 1.1, 4.95);
   private readonly bottleWorldPos = new THREE.Vector3(-4.2, 0.25, 2.2);
 
   // Optional coastal dusk rain streaks
@@ -561,6 +565,15 @@ export class SunsetBeachScene implements LiminalScene {
       },
     };
 
+    this.guideInteractable = {
+      id: 'beach-field-guide',
+      label: '[E] Read tide-stained shore notes',
+      sublabel: 'Weathered postcard pinned to the driftwood marker',
+      position: this.guideWorldPos,
+      radius: 2.5,
+      onInteract: () => callbacks.onReadFieldGuide(),
+    };
+
     this.bottleInteractable = {
       id: 'beach-bottle',
       label: '[E] Uncork sea-glass bottle',
@@ -668,7 +681,12 @@ export class SunsetBeachScene implements LiminalScene {
   }
 
   public getInteractables(): InteractableTarget[] {
-    return [this.driftwoodInteractable, this.bottleInteractable, this.tideCombInteractable];
+    return [
+      this.driftwoodInteractable,
+      this.guideInteractable,
+      this.bottleInteractable,
+      this.tideCombInteractable,
+    ];
   }
 
   public setRainEnabled(enabled: boolean): void {
@@ -846,10 +864,13 @@ export class SunsetBeachScene implements LiminalScene {
       s.sprite.material.opacity = 0.09 + 0.06 * (0.5 + 0.5 * Math.sin(elapsed * 0.72 + s.phase));
     }
 
-    // Snap dynamic driftwood & sea-glass bottle interactables to the center chunk nearest the player
+    // Snap dynamic driftwood, guide post & sea-glass bottle interactables to the center chunk nearest the player
     const midChunk = this.chunks[1];
     const dwX = midChunk.group.position.x + midChunk.driftwoodLocalX;
     this.driftwoodWorldPos.set(dwX, this.getSandHeight(dwX, 4.9) + 0.3, 4.9);
+
+    const gdX = midChunk.group.position.x + midChunk.guideLocalX;
+    this.guideWorldPos.set(gdX, this.getSandHeight(gdX, 4.95) + 1.05, 4.95);
 
     const btX = midChunk.group.position.x + midChunk.bottleLocalX;
     this.bottleWorldPos.set(
@@ -928,6 +949,25 @@ export class SunsetBeachScene implements LiminalScene {
     dwShadow.position.set(driftwoodLocalX, dwY + 0.025, 4.9);
     dwShadow.rotation.y = 0.14;
     group.add(dwLog, dwShadow);
+
+    // 1b. Low Bleached Coastal Field-Guide Post with Tide-Stained Notes right near the spawn driftwood
+    const guideLocalX = 1.65;
+    const guideY = this.getSandHeight(guideLocalX, 4.95);
+    const guidePost = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.085, 1.25, 6), pilingMat);
+    guidePost.position.set(guideLocalX, guideY + 0.56, 4.95);
+    guidePost.rotation.z = -0.06;
+    const guideBoard = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.32, 0.05), driftwoodMat);
+    guideBoard.position.set(guideLocalX, guideY + 1.08, 4.95);
+    guideBoard.rotation.y = -0.25;
+    const guidePaper = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.3, 0.22),
+      new THREE.MeshBasicMaterial({ color: 0xf4e8ce, side: THREE.DoubleSide })
+    );
+    guidePaper.position.set(guideLocalX - 0.01, guideY + 1.08, 4.99);
+    guidePaper.rotation.y = -0.25;
+    const guideHalo = createLightHalo(0xffd898, 0.85, 0.36);
+    guideHalo.position.set(guideLocalX, guideY + 1.12, 4.95);
+    group.add(guidePost, guideBoard, guidePaper, guideHalo);
 
     // 2. Forgotten half-submerged old wooden pier pilings marching out into the sunset surf
     const pierX = -15.5;
@@ -1008,6 +1048,7 @@ export class SunsetBeachScene implements LiminalScene {
       group,
       chunkIndex,
       driftwoodLocalX,
+      guideLocalX,
       bottleLocalX,
       bottleGroup,
       grassMeshes,

@@ -256,6 +256,7 @@ export interface DarkLakeCallbacks {
   onInteractCabinRadio: () => void;
   onInteractCabinNote: () => void;
   onInteractCabinLamp: (lit: boolean) => void;
+  onReadFieldGuide: () => void;
   onBoardRowboat: () => void;
   onLetMorningCome: () => void;
 }
@@ -555,6 +556,14 @@ export class DarkLakeScene implements LiminalScene {
         position: new THREE.Vector3(0, 0.9, -12.3),
         radius: 2.0,
         onInteract: callbacks.onInteractSit,
+      },
+      {
+        id: 'lake-field-guide',
+        label: '[E] Read weathered dockside log',
+        sublabel: 'Tackle notes pinned beside the dock entrance',
+        position: new THREE.Vector3(-1.32, 1.48, 0.25),
+        radius: 2.6,
+        onInteract: callbacks.onReadFieldGuide,
       },
       {
         id: 'bucket',
@@ -1545,6 +1554,22 @@ export class DarkLakeScene implements LiminalScene {
     const cleatTop = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.06, 0.48), metalMat);
     cleatTop.position.set(-1.18, 0.87, -9.8);
     dockGroup.add(cleatTop);
+
+    // Weathered Dockside Field-Guide Post & Open Tackle Log near the dock entrance
+    const logPost = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 1.45, 7), pilingMat);
+    logPost.position.set(-1.34, 0.72, 0.25);
+    const logDesk = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.06, 0.36), plankMat);
+    logDesk.position.set(-1.32, 1.44, 0.25);
+    logDesk.rotation.z = -0.22;
+    const logPaper = new THREE.Mesh(
+      new THREE.BoxGeometry(0.32, 0.025, 0.24),
+      new THREE.MeshBasicMaterial({ color: 0xe8ddc2 })
+    );
+    logPaper.position.set(-1.31, 1.48, 0.25);
+    logPaper.rotation.z = -0.22;
+    const logHalo = createLightHalo(0xffd898, 0.85, 0.36);
+    logHalo.position.set(-1.3, 1.56, 0.25);
+    dockGroup.add(logPost, logDesk, logPaper, logHalo);
 
     // Cross-arm hook for the hanging amber hurricane lantern
     const arm = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.07, 0.07), pilingMat);

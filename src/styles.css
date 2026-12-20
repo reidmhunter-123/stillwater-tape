@@ -182,6 +182,30 @@ body,
   text-shadow: 0 2px 14px rgba(0, 0, 0, 0.95), 0 0 18px rgba(15, 25, 40, 0.8);
 }
 
+#memory-whisper.guide-mode {
+  top: auto;
+  bottom: 92px;
+  max-width: 540px;
+  padding: 12px 18px;
+  background: rgba(8, 12, 18, 0.84);
+  border: 1px solid rgba(214, 180, 134, 0.28);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.65);
+}
+
+#memory-whisper.guide-mode .whisper-title {
+  font-size: 10px;
+  letter-spacing: 0.18em;
+  margin-bottom: 6px;
+}
+
+#memory-whisper.guide-mode .whisper-line {
+  font-size: 12.5px;
+  line-height: 1.5;
+  font-style: normal;
+  color: rgba(218, 226, 234, 0.9);
+  text-shadow: none;
+}
+
 /* Catch Inspection Bar */
 #inspect-bar {
   position: fixed;

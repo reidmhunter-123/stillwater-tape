@@ -183,11 +183,7 @@ class StillwaterApp {
         this.player.pitch = -0.02;
         this.player.position.copy(eyePos);
         this.audio.playOarSplash();
-        this.tapeDeck.showWhisper(
-          'WOODEN ROWBOAT',
-          'The dark water is glassy and still. Hold [W] or [Click] to row gently toward the lantern on the far shore.',
-          7000
-        );
+        this.showNotice('The dark water is glassy and still. Hold [W] or [Click] to row toward the far-shore lantern.');
       },
       onLetMorningCome: () => {
         this.dawnClockProgress = 0;
@@ -322,27 +318,22 @@ class StillwaterApp {
       onPickupTicket: () => {
         this.audio.playBeachMemoryChime();
         this.pipeline.pulseMemoryGlitch(0.55);
-        this.tapeDeck.showWhisper(
-          'FROSTED TRAIN TICKET',
-          '"STILLWATER LINE · 02:14 AM · ONE WAY. Step up to the open train door when it stops at the platform."',
-          7400
-        );
+        this.syncAtmosphereAndWorld();
+        this.showNotice('Picked up the 02:14 AM one-way ticket. Step up to the open train door ([E]) when it arrives.');
       },
       onBoardTrain: (aboardPos, facingYaw) => {
         this.audio.playDoorUnlock();
         this.pipeline.pulseMemoryGlitch(0.5);
         this.player.spawn(aboardPos, facingYaw, 0, this.snowScene);
         this.refreshDriftWaypoints();
-        this.tapeDeck.showWhisper(
-          'ABOARD THE MIDNIGHT TRAIN',
-          'Warm velvet seats and swaying brass lamps. Sit by a window ([E]) or pull the stop cord at the door whenever you want to return.',
-          7800
-        );
+        this.syncAtmosphereAndWorld();
+        this.showNotice('Aboard the midnight train. Sit by a window ([E]), wipe the frosted pane, or pull the stop cord at the door.');
       },
       onExitTrain: (platformPos, facingYaw) => {
         this.audio.playDoorCreak(true);
         this.player.spawn(platformPos, facingYaw, 0, this.snowScene);
         this.refreshDriftWaypoints();
+        this.syncAtmosphereAndWorld();
         this.showNotice('Stepped back out onto the snowy Stillwater Station platform.');
       },
       onNeedTicket: () => {
@@ -351,11 +342,7 @@ class StillwaterApp {
       },
       onRequestTrainStop: () => {
         this.audio.playStationBell();
-        this.tapeDeck.showWhisper(
-          'STOP CORD PULLED',
-          'Next stop: Stillwater Station. Slowing through the snowy pines...',
-          5200
-        );
+        this.showNotice('Stop cord pulled — slowing through the snowy pines for Stillwater Station...');
       },
       onRingStationBell: (summoned, unlockedSecondCall) => {
         this.audio.playStationBell();
@@ -397,13 +384,13 @@ class StillwaterApp {
         this.audio.playPayphoneRing();
         this.pipeline.pulseMemoryGlitch(0.45);
         const lines = [
-          'Cold plastic against your ear. Only faint snow static and the distant rhythm of steel rails...',
-          'A quiet recorded voice: "The 2:14 train to Stillwater departs on time. You may stay aboard as long as you wish."',
-          'Somewhere far down the wire, a warm jazz saxophone fades beneath the snowstorm.',
+          'Cold plastic against your ear. Only snow static and the quiet click of an answering tape rewinding.',
+          'Dead air on the north line—just wind humming through the frosted wires down the tracks.',
+          'A faint tone, then silence. You already have every message they left on this line.',
         ];
         const line = lines[this.payphoneIndex % lines.length];
         this.payphoneIndex++;
-        this.tapeDeck.showWhisper('SNOWY PAYPHONE', line, 6800);
+        this.tapeDeck.showWhisper('PAYPHONE · 02:14 AM', line, 6200);
       },
       onCollectTrainKeepsake: (id) => {
         this.awardKeepsake(id, id === 'station-final-note' ? 'bell' : 'beach');
@@ -472,11 +459,7 @@ class StillwaterApp {
     );
 
     // Scene 02 Tactile Wooden Zen Rake System
-    this.raking = new SandRakingSystem(this.camera, this.zenScene, this.audio, {
-      onZenResonance: (whisper) => {
-        this.tapeDeck.showWhisper('TAPE 02 · ZEN COURTYARD', `"${whisper}"`, 6800);
-      },
-    });
+    this.raking = new SandRakingSystem(this.camera, this.zenScene, this.audio, {});
 
     // Scene 03 Tactile Flat-Stone Skipping System
     this.stoneSkipping = new StoneSkippingSystem(this.camera, this.beachScene, this.audio, {
@@ -504,7 +487,7 @@ class StillwaterApp {
       onHintLockedTrack: (track) => {
         this.audio.playUiClick();
         const hint = getLockedTrackHint(track, Boolean(this.touchInput));
-        this.tapeDeck.showWhisper(hint.title, hint.body, 7800);
+        this.tapeDeck.showWhisper(hint.title, hint.body, 8200, 'guide');
       },
     });
 
@@ -651,29 +634,13 @@ class StillwaterApp {
 
     if (firstTime) {
       if (this.activeSceneId === 'zen-garden') {
-        this.tapeDeck.showWhisper(
-          'TAPE 02 · SIDE B',
-          'Step down from the cedar veranda. Hold Click to rake patterns into the moonlit gravel.',
-          6500
-        );
+        this.showNotice('Autumn · Zen Garden — Press [F] or click the gravel to rake calm lines.');
       } else if (this.activeSceneId === 'sunset-beach') {
-        this.tapeDeck.showWhisper(
-          'TAPE 03 · SUNSET SHORE',
-          'Walk as far east or west as you want. Press [F] to skip flat stones across the glowing waves.',
-          6800
-        );
+        this.showNotice('Late Summer · Sunset Shore — Press [F] to ready a skipping stone, or walk the tide line.');
       } else if (this.activeSceneId === 'snow-station') {
-        this.tapeDeck.showWhisper(
-          'TAPE 04 · SNOWBOUND STATION',
-          'Pick up the frosted train ticket inside the shelter and board the midnight train when it arrives.',
-          7200
-        );
+        this.showNotice('Winter · Snow Station — Take the ticket from the shelter counter and board the midnight train.');
       } else {
-        this.tapeDeck.showWhisper(
-          'TAPE 01 · SIDE A',
-          'Walk out to the end of the wooden dock. Cast into the fog and listen closely.',
-          6500
-        );
+        this.showNotice('Summer · Dark Lake — Walk out to the dock, press [F] to ready your rod, and cast into the fog.');
       }
     }
   }
@@ -716,29 +683,13 @@ class StillwaterApp {
 
     if (this.hasEntered) {
       if (nextSceneId === 'zen-garden') {
-        this.tapeDeck.showWhisper(
-          'TAPE 02 · THE ZEN GARDEN',
-          'Moonlit gravel behind weathered cedar walls. Press [F] or Click sand to rake.',
-          6200
-        );
+        this.showNotice('Side B · Autumn — Zen Garden. Press [F] or click the gravel to rake.');
       } else if (nextSceneId === 'sunset-beach') {
-        this.tapeDeck.showWhisper(
-          'TAPE 03 · INFINITE SUNSET SHORE',
-          'Where the highway ends. Endless shoreline, rolling sunset surf, and flat stones to skip ([F]).',
-          6800
-        );
+        this.showNotice('Side A · Late Summer — Sunset Shore. Press [F] for a skipping stone.');
       } else if (nextSceneId === 'snow-station') {
-        this.tapeDeck.showWhisper(
-          'TAPE 04 · SNOWBOUND STATION',
-          'Fresh snow on weathered timber. Find the frosted ticket in the shelter to board the midnight train.',
-          7200
-        );
+        this.showNotice('Side B · Winter — Snowbound Station. Check the shelter for the 02:14 ticket.');
       } else {
-        this.tapeDeck.showWhisper(
-          'TAPE 01 · THE DARK LAKE',
-          'Back on the weathered dock. One warm light still burns in the cabin.',
-          5800
-        );
+        this.showNotice('Side A · Summer — Dark Lake. One warm light still burns in the cabin.');
       }
     }
   }
@@ -833,14 +784,57 @@ class StillwaterApp {
     }
 
     document.body.classList.toggle('drift-mode', atmo.driftMode);
-    this.hintRodEl.textContent =
-      this.activeSceneId === 'zen-garden'
-        ? '[F] Rake'
-        : this.activeSceneId === 'sunset-beach'
-          ? '[F] Stone'
-          : this.activeSceneId === 'snow-station'
-            ? '[E] Interact'
+    if (this.activeSceneId === 'snow-station') {
+      if (this.snowScene.hasTrainTicket()) {
+        this.hintRodEl.textContent = 'Ticket ✓';
+        this.hintRodEl.classList.remove('hidden');
+        this.hintRodEl.classList.add('lit');
+      } else {
+        this.hintRodEl.classList.add('hidden');
+        this.hintRodEl.classList.remove('lit');
+      }
+    } else {
+      this.hintRodEl.classList.remove('hidden');
+      this.hintRodEl.textContent =
+        this.activeSceneId === 'zen-garden'
+          ? '[F] Rake'
+          : this.activeSceneId === 'sunset-beach'
+            ? '[F] Stone'
             : '[F] Rod';
+    }
+
+    // Keep mobile touch buttons diegetic and context-aware per scene
+    if (this.touchInput) {
+      const toolBtn = document.getElementById('touch-tool');
+      const actionBtn = document.getElementById('touch-action');
+      if (toolBtn) {
+        const isStation = this.activeSceneId === 'snow-station';
+        toolBtn.classList.toggle('hidden', isStation);
+        if (!isStation) {
+          toolBtn.textContent =
+            this.activeSceneId === 'zen-garden'
+              ? 'RAKE'
+              : this.activeSceneId === 'sunset-beach'
+                ? 'STONE'
+                : 'ROD';
+        }
+      }
+      if (actionBtn) {
+        if (this.activeSceneId === 'snow-station') {
+          actionBtn.classList.toggle('hidden', !this.snowScene.isAboardTrain());
+          actionBtn.textContent = 'WIPE';
+        } else {
+          actionBtn.classList.remove('hidden');
+          actionBtn.textContent =
+            this.activeSceneId === 'zen-garden'
+              ? 'RAKE'
+              : this.activeSceneId === 'sunset-beach'
+                ? 'SKIP'
+                : 'CAST';
+        }
+      }
+    }
+
     this.hintRainEl.textContent = this.activeSceneId === 'snow-station' ? '[R] Blizzard' : '[R] Rain';
     this.hintRainEl.classList.toggle('lit', atmo.rainEnabled);
     this.hintCamEl?.classList.toggle('lit', atmo.cameraDrift);
@@ -848,14 +842,14 @@ class StillwaterApp {
 
     const sceneTag =
       this.activeSceneId === 'zen-garden'
-        ? 'SIDE B · ZEN GARDEN'
+        ? 'SIDE B · AUTUMN · ZEN GARDEN'
         : this.activeSceneId === 'sunset-beach'
-          ? 'TAPE 03 · SUNSET SHORE'
+          ? 'SIDE A · LATE SUMMER · SHORE'
           : this.activeSceneId === 'snow-station'
-            ? 'TAPE 04 · SNOW STATION'
+            ? 'SIDE B · WINTER · SNOW STATION'
             : shift.dawnActive
               ? 'DAWN · DARK LAKE'
-              : 'SIDE A · DARK LAKE';
+              : 'SIDE A · SUMMER · DARK LAKE';
     const rainTag = atmo.rainEnabled
       ? this.activeSceneId === 'snow-station'
         ? ' · BLIZZARD'
@@ -868,31 +862,31 @@ class StillwaterApp {
         : '';
     this.vhsMetaEl.textContent = `${sceneTag}${rainTag}${camTag}${memTag}`;
 
-    // Keep browser tab title & opening screen synced to the active scene
+    // Keep browser tab title & opening screen synced to the active scene (in seasonal order)
     if (this.activeSceneId === 'zen-garden') {
-      document.title = 'STILLWATER TAPE — 02: The Zen Garden';
-      if (this.titleTapeCodeEl) this.titleTapeCodeEl.textContent = 'VHS-C · 02:14 AM · SCENE 02';
+      document.title = 'STILLWATER TAPE — Autumn · Zen Garden';
+      if (this.titleTapeCodeEl) this.titleTapeCodeEl.textContent = 'SIDE B · AUTUMN · 02:14 AM';
       if (this.titleDescEl) {
         this.titleDescEl.textContent =
           'A moonlit stone courtyard wrapped in cedar walls and fog. Rake calm lines through white gravel and listen to the bamboo fountain.';
       }
     } else if (this.activeSceneId === 'sunset-beach') {
-      document.title = 'STILLWATER TAPE — 03: Infinite Sunset Shore';
-      if (this.titleTapeCodeEl) this.titleTapeCodeEl.textContent = 'VHS-C · DUSK · SCENE 03';
+      document.title = 'STILLWATER TAPE — Late Summer · Sunset Shore';
+      if (this.titleTapeCodeEl) this.titleTapeCodeEl.textContent = 'SIDE A · LATE SUMMER · DUSK';
       if (this.titleDescEl) {
         this.titleDescEl.textContent =
           'An endless twilight shoreline where the sun never finishes setting. Walk along the foaming surf or skip flat stones into the horizon.';
       }
     } else if (this.activeSceneId === 'snow-station') {
-      document.title = 'STILLWATER TAPE — 04: Snowbound Station';
-      if (this.titleTapeCodeEl) this.titleTapeCodeEl.textContent = 'VHS-C · 02:14 AM · SCENE 04';
+      document.title = 'STILLWATER TAPE — Winter · Snowbound Station';
+      if (this.titleTapeCodeEl) this.titleTapeCodeEl.textContent = 'SIDE B · WINTER · 02:14 AM';
       if (this.titleDescEl) {
         this.titleDescEl.textContent =
-          'A quiet snow-drifted timber train stop under sodium-amber lamps. Find a ticket and board the midnight train into the winter pines.';
+          'A quiet snow-drifted timber train stop under sodium-amber lamps. Find the ticket and ride the midnight train through the winter valley.';
       }
     } else {
-      document.title = 'STILLWATER TAPE — 01: The Dark Lake';
-      if (this.titleTapeCodeEl) this.titleTapeCodeEl.textContent = 'VHS-C · 02:14 AM · SCENE 01';
+      document.title = 'STILLWATER TAPE — Summer · Dark Lake';
+      if (this.titleTapeCodeEl) this.titleTapeCodeEl.textContent = 'SIDE A · SUMMER · 02:14 AM';
       if (this.titleDescEl) {
         this.titleDescEl.textContent =
           'A dark lake at night. An old wooden dock. One light still burning in the cabin. Cast into the fog and see what surfaces.';
@@ -940,8 +934,9 @@ class StillwaterApp {
       this.pipeline.pulseMemoryGlitch(0.35);
       this.tapeDeck.showWhisper(
         'LOCKED CABIN DOOR',
-        'Locked from the inside. Something resting on the dark lakebed might open it... (Find Rusted Brass Key #4)',
-        6400
+        'Locked from the inside. Keep fishing off the dock—something resting on the lakebed will open it.',
+        6400,
+        'guide'
       );
       return;
     }
@@ -1021,14 +1016,14 @@ class StillwaterApp {
     this.memory.setTapePreset(next);
 
     const broadcasts = [
-      'Tuned to 88.7 FM — Twin Peaks Noir. "...still 2:14 AM out past the pines."',
-      'Tuned to 91.3 FM — Foggy Lo-Fi Rhodes drifting warm through static.',
-      'Tuned to 94.1 FM — Deep Liminal Drone echoing across empty water.',
-      'Tuned to 102.9 FM — 2 AM Roadside Diner Jazz.',
+      '88.7 FM — Slow midnight strings through soft static.',
+      '91.3 FM — Warm electric piano drifting out of the fog.',
+      '94.1 FM — Open carrier hum across the dark water.',
+      '102.9 FM — Late-night highway diner radio.',
     ];
     const line = broadcasts[order.indexOf(next)];
     this.radioIndex++;
-    this.tapeDeck.showWhisper('CABIN RADIO DIAL', line, 6200);
+    this.showNotice(`Cabin radio · ${line}`);
   }
 
   private playCurrentCabinTapeTrack(): void {
@@ -1077,20 +1072,20 @@ class StillwaterApp {
     const useKey = this.touchInput ? '[USE]' : '[E]';
     const suffix =
       pages.length > 1 ? `  ·  (${idx + 1}/${pages.length} — ${useKey} for next note)` : '';
-    this.tapeDeck.showWhisper(page.title, `${page.body}${suffix}`, 8800);
+    this.tapeDeck.showWhisper(page.title, `${page.body}${suffix}`, 8800, 'guide');
   }
 
   private handleCabinNote(): void {
     this.audio.playUiClick();
     const notes = [
-      'Notebook entry (Oct 19): "Left the lamp on by the window so you can find the dock from the water. Put whatever surfaces on the desk."',
-      'Faded Postcard (Tape 02): "Behind the cedar gate — a moonlit courtyard of raked white gravel where the fog never lifts."',
-      'Torn Polaroid Margin (Tape 03): "If you drive west until the highway ends, the sunset never quite finishes. Just waves and endless sand."',
-      'Train Timetable Stub (Tape 04): "Stillwater Line, 02:14 AM. The last train still stops at the snowbound platform. Take the ticket from the shelter."',
+      'Notebook margin (July): "Left the porch lamp on so the dock can find its way back. Put whatever surfaces on the desk." Beside the date, a tiny crooked bird.',
+      'Postcard from August: "We drove west until the highway ran out of pavement. Still owe you half a cherry pie."',
+      'Folded receipt (October): "Kept the gravel sketch from the waiting room wall. Four slow passes when your hands won\'t stay still."',
+      'Winter timetable scrap: "02:14 northbound from Stillwater. Left a ticket under the shelter lamp—bring your coat."',
     ];
     const line = notes[this.noteIndex % notes.length];
     this.noteIndex++;
-    this.tapeDeck.showWhisper('DESK NOTEBOOK & POSTCARDS', line, 7600);
+    this.tapeDeck.showWhisper('DESK NOTEBOOK', line, 7600);
   }
 
   private rainNotice(on: boolean): string {
@@ -1499,7 +1494,6 @@ class StillwaterApp {
         } else {
           // Scene 04: Midnight Snowbound Train Stop & Riding Train loop
           this.inspectBarEl.classList.add('hidden');
-          this.hintRodEl.classList.toggle('lit', this.snowScene.hasTrainTicket());
 
           let frostPrompt = '';
           if (this.snowScene.isAboardTrain()) {

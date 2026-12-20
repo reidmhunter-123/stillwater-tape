@@ -12,15 +12,8 @@ export interface RakeHudSnapshot {
 }
 
 export interface RakeEvents {
-  onZenResonance: (whisper: string) => void;
+  onZenChime?: () => void;
 }
-
-const ZEN_WHISPERS = [
-  'The white gravel remembers every circle you trace, even after the fog settles.',
-  'A wooden rake dragging slowly over stone sounds almost like a distant tide.',
-  'Somewhere beyond the cedar gate, a lake is still reflecting one lit window.',
-  'Even parallel lines bend gently when they meet an older stone.',
-];
 
 /**
  * First-person tactile wooden Zen Rake system for Scene 02 (The Liminal Zen Garden).
@@ -176,13 +169,12 @@ export class SandRakingSystem {
             this.soundAccum = 0;
             this.audio.playSandRakeStroke(Math.min(1, moved * 6));
           }
-          // Every ~12 meters of peaceful raking rings a gentle harmonic wind chime & whisper
+          // Every ~12 meters of peaceful raking rings a gentle harmonic wind chime (pure audio, no text clutter)
           if (this.zenDistanceAccum > 12.0) {
             this.zenDistanceAccum = 0;
             this.audio.playZenChime(this.whisperCount);
-            const whisper = ZEN_WHISPERS[this.whisperCount % ZEN_WHISPERS.length];
             this.whisperCount++;
-            this.events.onZenResonance(whisper);
+            this.events.onZenChime?.();
           }
         }
       } else if (smoothMode) {

@@ -81,6 +81,10 @@ interface SceneryProp {
   obj: THREE.Object3D;
   baseX: number;
   side: 'north' | 'south';
+  /** 1.0 for trackside props; lower values create slow-gliding distant valley parallax. */
+  parallax?: number;
+  /** Optional exterior light signature that gently sweeps across the coach interior as it passes. */
+  sweepColor?: number;
 }
 
 /**
@@ -122,6 +126,8 @@ export class SnowStationScene implements LiminalScene {
   private readonly trainFinalNoteMesh: THREE.Group;
   private readonly zenEchoLanterns: THREE.Group[] = [];
   private readonly ridingProps: SceneryProp[] = [];
+  private tunnelProp: THREE.Object3D | null = null;
+  private passingWindowLight: THREE.PointLight | null = null;
 
   // Interactive frosted train window pane (wipe clear tracks while riding!)
   public readonly foggedWindowMesh: THREE.Mesh;
@@ -821,13 +827,40 @@ export class SnowStationScene implements LiminalScene {
     this.doorOpenRatio += ((wantDoorOpen ? 1 : 0) - this.doorOpenRatio) * Math.min(1, dt * 3.4);
     this.trainDoorMesh.position.x = this.doorOpenRatio * 1.18;
 
-    // 4. Update falling snowflakes (switches to fast wind-swept snow streaks while train is moving!)
+    // 4. Update falling snowflakes (switches to fast wind-swept snow streaks while train is moving;
+    // dims gently while passing through the mountain snow-tunnel!)
+    const insideTunnel =
+      this.aboardTrain &&
+      this.tunnelProp !== null &&
+      Math.abs(this.tunnelProp.position.x) < 13.0;
     const posAttr = this.snowLines.geometry.getAttribute('position') as THREE.BufferAttribute;
     const windSpeedX = this.aboardTrain
       ? -(2.2 + this.trainSpeed * 1.15)
       : -(1.1 + this.blizzardCurrent * 4.5);
     const fallMult = 1.0 + this.blizzardCurrent * 1.25;
-    this.snowMaterial.opacity = 0.56 + this.blizzardCurrent * 0.3;
+    const targetSnowOpacity = insideTunnel ? 0.06 : 0.56 + this.blizzardCurrent * 0.3;
+    this.snowMaterial.opacity += (targetSnowOpacity - this.snowMaterial.opacity) * Math.min(1, dt * 8);
+
+    // Subtle passing exterior light sweep inside the coach when passing crossings, diner, bridge, or lanterns
+    if (this.passingWindowLight) {
+      let sweepIntensity = 0;
+      let sweepHex = 0xffb860;
+      if (this.aboardTrain && this.ridingSceneryGroup.visible) {
+        for (const prop of this.ridingProps) {
+          if (!prop.sweepColor || !prop.obj.visible) continue;
+          const dist = Math.abs(prop.obj.position.x);
+          if (dist < 14) {
+            const strength = (1 - dist / 14) * (1 - dist / 14);
+            if (strength > sweepIntensity) {
+              sweepIntensity = strength;
+              sweepHex = prop.sweepColor;
+            }
+          }
+        }
+      }
+      this.passingWindowLight.color.setHex(sweepHex);
+      this.passingWindowLight.intensity = sweepIntensity * 2.6;
+    }
 
     for (let i = 0; i < this.snowFlakes.length; i++) {
       const f = this.snowFlakes[i];
@@ -1075,10 +1108,11 @@ export class SnowStationScene implements LiminalScene {
   }
 
   private scrollWilderness(deltaX: number): void {
-    const span = 180;
+    const span = 300;
     const half = span * 0.5;
     for (const prop of this.ridingProps) {
-      prop.obj.position.x -= deltaX;
+      const rate = prop.parallax ?? 1.0;
+      prop.obj.position.x -= deltaX * rate;
       if (prop.obj.position.x < -half) {
         prop.obj.position.x += span;
       }
@@ -1549,7 +1583,7 @@ export class SnowStationScene implements LiminalScene {
     finalNoteMesh.visible = false;
     coach.add(finalNoteMesh);
 
-    // 3 Warm overhead brass globe lights illuminating the cozy interior
+    // 3 Warm overhead brass globe lights illuminating the cozy interior + subtle passing window sweep light
     for (const lx of [-4.0, 0, 4.0]) {
       const globe = new THREE.Mesh(new THREE.SphereGeometry(0.14, 7, 6), bulbMat);
       globe.position.set(lx, 2.95, 0);
@@ -1559,6 +1593,9 @@ export class SnowStationScene implements LiminalScene {
       this.trainLamps.push(pt);
       coach.add(pt);
     }
+    this.passingWindowLight = new THREE.PointLight(0xffb860, 0, 12, 1.4);
+    this.passingWindowLight.position.set(0, 2.2, -1.1);
+    coach.add(this.passingWindowLight);
 
     this.trainGroup.add(coach);
 
@@ -1639,59 +1676,302 @@ export class SnowStationScene implements LiminalScene {
     const poleMat = applyPS1VertexSnap(
       new THREE.MeshLambertMaterial({ map: this.textures.pilingWood, color: 0x4b423c })
     );
+    const steelMat = applyPS1VertexSnap(
+      new THREE.MeshLambertMaterial({ map: this.textures.rustMetal, color: 0x353f4b })
+    );
+    const snowDriftMat = applyPS1VertexSnap(
+      new THREE.MeshLambertMaterial({ map: this.textures.snowGround, color: 0xb8cae0 })
+    );
+    const darkRockMat = applyPS1VertexSnap(
+      new THREE.MeshLambertMaterial({ map: this.textures.stoneMasonry, color: 0x26313d })
+    );
+    const wireMat = new THREE.LineBasicMaterial({ color: 0x2d3a4b, transparent: true, opacity: 0.72 });
+    const warmWindowMat = new THREE.MeshBasicMaterial({ color: 0xffc670 });
     const redMatA = new THREE.MeshBasicMaterial({ color: 0xff4528 });
     const redMatB = new THREE.MeshBasicMaterial({ color: 0x3b120c });
     this.crossingLights.push(redMatA, redMatB);
 
-    // 48 snow-laden Douglas firs rushing smoothly past BOTH North and South train windows
-    for (let i = 0; i < 48; i++) {
+    // Helper to keep forest clear of the station departure zone and major passing set-pieces
+    const inClearing = (x: number): boolean =>
+      (x > -15 && x < 15) || (x > 16 && x < 74) || (x > 88 && x < 126) || (x > -128 && x < -84);
+
+    // 1. Rhythmic frosted telegraph poles WITH sagging catenary wires (16 spans * 18.75m = 300m loop!)
+    const poleSpan = 18.75;
+    for (let i = 0; i < 16; i++) {
+      const x = -150 + i * poleSpan;
+      const poleGroup = new THREE.Group();
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.11, 5.5, 5), poleMat);
+      post.position.y = 2.75;
+      const cross = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 1.35), poleMat);
+      cross.position.y = 5.0;
+      poleGroup.add(post, cross);
+
+      // Two swooping catenary telegraph wires stretching forward to the next pole
+      for (const wz of [-0.52, 0.52]) {
+        const pts: THREE.Vector3[] = [];
+        for (let s = 0; s <= 6; s++) {
+          const t = s / 6;
+          const sag = Math.sin(t * Math.PI) * 0.62;
+          pts.push(new THREE.Vector3(t * poleSpan, 4.96 - sag, wz));
+        }
+        const wireGeo = new THREE.BufferGeometry().setFromPoints(pts);
+        poleGroup.add(new THREE.Line(wireGeo, wireMat));
+      }
+
+      poleGroup.position.set(x, 0, -8.3);
+      this.ridingSceneryGroup.add(poleGroup);
+      this.ridingProps.push({ obj: poleGroup, baseX: x, side: 'north' });
+    }
+
+    // 2. Varied winter forest (Douglas firs + pale winter birches) & undulating roadside snowbanks / fences
+    for (let i = 0; i < 62; i++) {
       const side: 'north' | 'south' = i % 2 === 0 ? 'north' : 'south';
-      const x = -90 + (i / 48) * 180;
-      const z = side === 'north' ? -11.2 - ((i * 7) % 14) : 3.6 + ((i * 11) % 14);
-      const scale = 0.95 + ((i * 5) % 6) * 0.18;
-      const tree = this.createSnowyPine(scale);
+      const x = -150 + (i / 62) * 300;
+      if (inClearing(x)) continue;
+      const z = side === 'north' ? -10.8 - ((i * 7) % 18) : 3.2 + ((i * 11) % 16);
+      const scale = 0.88 + ((i * 5) % 7) * 0.17;
+      const tree = i % 5 === 0 ? this.createWinterBirch(scale) : this.createSnowyPine(scale);
       tree.position.set(x, 0, z);
       this.ridingSceneryGroup.add(tree);
       this.ridingProps.push({ obj: tree, baseX: x, side });
     }
 
-    // Frosted wooden telegraph poles rhythmic alongside the north track edge
-    for (let i = 0; i < 12; i++) {
-      const x = -90 + i * 15;
-      const poleGroup = new THREE.Group();
-      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.11, 5.4, 5), poleMat);
-      post.position.y = 2.7;
-      const cross = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 1.3), poleMat);
-      cross.position.y = 4.9;
-      poleGroup.add(post, cross);
-      poleGroup.position.set(x, 0, -8.2);
-      this.ridingSceneryGroup.add(poleGroup);
-      this.ridingProps.push({ obj: poleGroup, baseX: x, side: 'north' });
+    // Foreground snowbank mounds & weathered split-rail fences for strong close-range motion depth
+    for (let i = 0; i < 18; i++) {
+      const x = -145 + i * 16.5;
+      if (inClearing(x)) continue;
+      const side: 'north' | 'south' = i % 2 === 0 ? 'north' : 'south';
+      const bank = new THREE.Group();
+      const mound = new THREE.Mesh(new THREE.SphereGeometry(2.8, 7, 5), snowDriftMat);
+      mound.scale.set(1.8, 0.34, 0.9);
+      mound.position.y = 0.1;
+      bank.add(mound);
+      if (i % 3 === 0) {
+        const rail = new THREE.Mesh(new THREE.BoxGeometry(4.4, 0.08, 0.08), poleMat);
+        rail.position.set(0, 0.85, side === 'north' ? 0.6 : -0.6);
+        const pL = new THREE.Mesh(new THREE.BoxGeometry(0.1, 1.1, 0.1), poleMat);
+        pL.position.set(-1.9, 0.55, rail.position.z);
+        const pR = pL.clone();
+        pR.position.x = 1.9;
+        bank.add(rail, pL, pR);
+      }
+      bank.position.set(x, 0, side === 'north' ? -8.6 : 1.1);
+      this.ridingSceneryGroup.add(bank);
+      this.ridingProps.push({ obj: bank, baseX: x, side });
     }
 
-    // Two haunting glowing red railroad crossing beacons passing by in the blizzard
-    for (const cx of [-35, 55]) {
-      const crossing = new THREE.Group();
-      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.08, 3.4, 5), poleMat);
-      post.position.y = 1.7;
-      const bar = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.14, 0.1), poleMat);
-      bar.position.y = 2.6;
-      const lampL = new THREE.Mesh(new THREE.SphereGeometry(0.12, 6, 5), redMatA);
-      lampL.position.set(-0.32, 2.6, 0.08);
-      const lampR = new THREE.Mesh(new THREE.SphereGeometry(0.12, 6, 5), redMatB);
-      lampR.position.set(0.32, 2.6, 0.08);
-      crossing.add(post, bar, lampL, lampR);
-      crossing.position.set(cx, 0, -7.8);
-      this.ridingSceneryGroup.add(crossing);
-      this.ridingProps.push({ obj: crossing, baseX: cx, side: 'north' });
+    // 3. SET-PIECE A (x = +45): Steel Truss Bridge over a Frozen Moonlit Lake + distant lit cabin echo!
+    const bridge = new THREE.Group();
+    const bridgeLen = 38;
+    // Left & right steel truss girders flanking the track envelope (z = -6.35 & -2.05)
+    for (const bz of [-6.35, -2.05]) {
+      const topChord = new THREE.Mesh(new THREE.BoxGeometry(bridgeLen, 0.22, 0.22), steelMat);
+      topChord.position.set(0, 4.55, bz);
+      const botChord = new THREE.Mesh(new THREE.BoxGeometry(bridgeLen, 0.26, 0.26), steelMat);
+      botChord.position.set(0, 0.45, bz);
+      bridge.add(topChord, botChord);
+
+      for (let gx = -bridgeLen / 2; gx <= bridgeLen / 2; gx += 4.75) {
+        const post = new THREE.Mesh(new THREE.BoxGeometry(0.2, 4.1, 0.2), steelMat);
+        post.position.set(gx, 2.5, bz);
+        bridge.add(post);
+        if (gx < bridgeLen / 2) {
+          const diag = new THREE.Mesh(new THREE.BoxGeometry(0.14, 5.4, 0.14), steelMat);
+          diag.position.set(gx + 2.375, 2.5, bz);
+          diag.rotation.z = gx % 9.5 === 0 ? 0.68 : -0.68;
+          bridge.add(diag);
+        }
+      }
+    }
+    // Overhead steel cross-beams well clear of train roof (y = 4.6)
+    for (let gx = -bridgeLen / 2; gx <= bridgeLen / 2; gx += 4.75) {
+      const beam = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.2, 4.5), steelMat);
+      beam.position.set(gx, 4.6, -4.2);
+      bridge.add(beam);
+    }
+    // Warm amber portal marker lamps on both ends of the bridge
+    for (const ex of [-bridgeLen / 2, bridgeLen / 2]) {
+      const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.14, 6, 5), warmWindowMat);
+      bulb.position.set(ex, 3.8, -6.35);
+      const halo = createLightHalo(0xffc068, 2.2, 0.48);
+      halo.position.set(ex, 3.8, -6.35);
+      bridge.add(bulb, halo);
+    }
+    // Shimmering frozen moonlit lake beneath the bridge + lonely glowing cabin window far across the ice!
+    const iceMat = new THREE.MeshBasicMaterial({ color: 0x1a2c40 });
+    const iceLake = new THREE.Mesh(new THREE.PlaneGeometry(54, 42), iceMat);
+    iceLake.rotation.x = -Math.PI / 2;
+    iceLake.position.set(0, 0.04, -27);
+    const moonGlint = new THREE.Mesh(
+      new THREE.PlaneGeometry(6.5, 26),
+      new THREE.MeshBasicMaterial({ color: 0x6f90b8, transparent: true, opacity: 0.22, depthWrite: false })
+    );
+    moonGlint.rotation.x = -Math.PI / 2;
+    moonGlint.position.set(4, 0.055, -24);
+    // Distant Dark Lake cabin silhouette across the moonlit water
+    const farCabin = new THREE.Group();
+    const farBody = new THREE.Mesh(new THREE.BoxGeometry(4.2, 2.5, 3.0), darkRockMat);
+    farBody.position.y = 1.25;
+    const farRoof = new THREE.Mesh(new THREE.ConeGeometry(3.3, 1.5, 4), snowDriftMat);
+    farRoof.rotation.y = Math.PI / 4;
+    farRoof.position.y = 3.2;
+    const farWin = new THREE.Mesh(new THREE.PlaneGeometry(0.85, 0.72), warmWindowMat);
+    farWin.position.set(0, 1.4, 1.55);
+    const farHalo = createLightHalo(0xffb454, 4.2, 0.52);
+    farHalo.position.set(0, 1.4, 1.7);
+    farCabin.add(farBody, farRoof, farWin, farHalo);
+    farCabin.position.set(-2, 0, -34);
+    bridge.add(iceLake, moonGlint, farCabin);
+    bridge.position.set(45, 0, 0);
+    this.ridingSceneryGroup.add(bridge);
+    this.ridingProps.push({ obj: bridge, baseX: 45, side: 'north', sweepColor: 0xffb85e });
+
+    // 4. SET-PIECE B (x = +107): Timber & Stone Mountain Snowshed / Tunnel
+    const tunnel = new THREE.Group();
+    const tunLen = 24;
+    const tunWallN = new THREE.Mesh(new THREE.BoxGeometry(tunLen, 4.7, 0.6), darkRockMat);
+    tunWallN.position.set(0, 2.35, -6.7);
+    const tunWallS = new THREE.Mesh(new THREE.BoxGeometry(tunLen, 4.7, 0.6), darkRockMat);
+    tunWallS.position.set(0, 2.35, -1.7);
+    const tunRoof = new THREE.Mesh(new THREE.BoxGeometry(tunLen + 0.6, 0.7, 6.2), darkRockMat);
+    tunRoof.position.set(0, 4.85, -4.2);
+    const tunSnowCap = new THREE.Mesh(new THREE.BoxGeometry(tunLen + 0.4, 0.45, 5.8), snowDriftMat);
+    tunSnowCap.position.set(0, 5.35, -4.2);
+    // Flanking snowy rock embankments framing the tunnel cut
+    const cliffN = new THREE.Mesh(new THREE.ConeGeometry(11, 13, 6), darkRockMat);
+    cliffN.position.set(0, 5.5, -14.5);
+    const cliffS = new THREE.Mesh(new THREE.ConeGeometry(9, 10, 6), darkRockMat);
+    cliffS.position.set(0, 4.2, 5.5);
+    tunnel.add(tunWallN, tunWallS, tunRoof, tunSnowCap, cliffN, cliffS);
+    tunnel.position.set(107, 0, 0);
+    this.tunnelProp = tunnel;
+    this.ridingSceneryGroup.add(tunnel);
+    this.ridingProps.push({ obj: tunnel, baseX: 107, side: 'north' });
+
+    // 5. SET-PIECE C (x = -108): Lonely Highway Crossing, Waiting Headlights & 2 AM Roadside Diner!
+    const crossingScene = new THREE.Group();
+    // Snow-dusted asphalt road crossing perpendicular to the rails
+    const road = new THREE.Mesh(
+      new THREE.PlaneGeometry(5.2, 44),
+      new THREE.MeshLambertMaterial({ color: 0x262d38 })
+    );
+    road.rotation.x = -Math.PI / 2;
+    road.position.set(-4, 0.02, -16);
+    crossingScene.add(road);
+
+    // Flashing red crossing beacon + crossbuck
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.09, 3.6, 5), poleMat);
+    post.position.set(-1.1, 1.8, -7.8);
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.14, 0.1), poleMat);
+    bar.position.set(-1.1, 2.75, -7.8);
+    const lampL = new THREE.Mesh(new THREE.SphereGeometry(0.13, 6, 5), redMatA);
+    lampL.position.set(-1.42, 2.75, -7.72);
+    const lampR = new THREE.Mesh(new THREE.SphereGeometry(0.13, 6, 5), redMatB);
+    lampR.position.set(-0.78, 2.75, -7.72);
+    const redHalo = createLightHalo(0xff4c32, 2.6, 0.42);
+    redHalo.position.set(-1.1, 2.75, -7.7);
+    crossingScene.add(post, bar, lampL, lampR, redHalo);
+
+    // Waiting vintage sedan idling behind the crossing with warm headlight beams cutting the snow
+    const car = new THREE.Group();
+    const carBody = new THREE.Mesh(new THREE.BoxGeometry(1.85, 0.72, 4.1), steelMat);
+    carBody.position.y = 0.56;
+    const carCab = new THREE.Mesh(new THREE.BoxGeometry(1.55, 0.58, 2.1), steelMat);
+    carCab.position.set(0, 1.15, -0.2);
+    const carSnow = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.1, 2.0), snowDriftMat);
+    carSnow.position.set(0, 1.48, -0.2);
+    car.add(carBody, carCab, carSnow);
+    for (const hx of [-0.58, 0.58]) {
+      const hl = new THREE.Mesh(new THREE.SphereGeometry(0.11, 5, 4), warmWindowMat);
+      hl.position.set(hx, 0.64, 2.06);
+      const beam = createVolumetricCone(0xffdf9a, 0.14, 1.35, 6.2, 0.18);
+      beam.rotation.x = Math.PI / 2;
+      beam.position.set(hx, 0.56, 5.1);
+      car.add(hl, beam);
+    }
+    car.position.set(-5.2, 0, -14.2);
+    crossingScene.add(car);
+
+    // Lonely glowing 2 AM Roadside Diner past the crossing (echoing Track 05 & 07!)
+    const diner = new THREE.Group();
+    const dinerHull = new THREE.Mesh(new THREE.BoxGeometry(9.2, 2.8, 4.4), steelMat);
+    dinerHull.position.y = 1.4;
+    const dinerRoof = new THREE.Mesh(new THREE.BoxGeometry(9.8, 0.35, 4.9), snowDriftMat);
+    dinerRoof.position.y = 2.95;
+    const dinerGlass = new THREE.Mesh(new THREE.PlaneGeometry(7.6, 1.15), warmWindowMat);
+    dinerGlass.position.set(0, 1.65, 2.24);
+    const dinerSign = new THREE.Mesh(
+      new THREE.BoxGeometry(3.2, 0.42, 0.16),
+      new THREE.MeshBasicMaterial({ color: 0xff8c48 })
+    );
+    dinerSign.position.set(0, 3.45, 2.05);
+    const dinerPool = createGroundLightPool(0xffb454, 9.5, 4.8, 0.28);
+    dinerPool.position.set(0, 0.08, 4.4);
+    const dinerHalo = createLightHalo(0xffb454, 6.2, 0.44);
+    dinerHalo.position.set(0, 1.9, 2.8);
+    diner.add(dinerHull, dinerRoof, dinerGlass, dinerSign, dinerPool, dinerHalo);
+    diner.position.set(9.0, 0, -18.5);
+    crossingScene.add(diner);
+
+    crossingScene.position.set(-108, 0, 0);
+    this.ridingSceneryGroup.add(crossingScene);
+    this.ridingProps.push({ obj: crossingScene, baseX: -108, side: 'north', sweepColor: 0xff6a42 });
+
+    // 6. SET-PIECE D (slow-parallax far ridge): Distant North Valley Hillside Town Lights!
+    const valleyTown = new THREE.Group();
+    const ridgeMesh = new THREE.Mesh(new THREE.ConeGeometry(28, 12, 7), darkRockMat);
+    ridgeMesh.scale.set(2.2, 1.0, 0.5);
+    ridgeMesh.position.set(0, 4.5, -48);
+    valleyTown.add(ridgeMesh);
+    for (let i = 0; i < 18; i++) {
+      const tx = -24 + ((i * 19) % 48);
+      const ty = 1.2 + ((i * 7) % 6) * 0.72;
+      const tz = -39 - ((i * 5) % 9);
+      const pt = new THREE.Mesh(
+        new THREE.PlaneGeometry(0.45, 0.35),
+        new THREE.MeshBasicMaterial({ color: i % 4 === 0 ? 0xff9b52 : 0xffd286 })
+      );
+      pt.position.set(tx, ty, tz);
+      valleyTown.add(pt);
+      if (i % 3 === 0) {
+        const h = createLightHalo(0xffbe68, 2.2, 0.28);
+        h.position.set(tx, ty, tz + 0.2);
+        valleyTown.add(h);
+      }
+    }
+    valleyTown.position.set(-20, 0, 0);
+    this.ridingSceneryGroup.add(valleyTown);
+    this.ridingProps.push({ obj: valleyTown, baseX: -20, side: 'north', parallax: 0.34 });
+
+    // Slow-parallax distant snow-capped peaks on both horizons for real cinematic depth
+    for (const [px, pz, r, h] of [
+      [-110, -54, 24, 17],
+      [75, -58, 28, 20],
+      [-55, 42, 22, 15],
+      [95, 45, 25, 16],
+    ] as const) {
+      const peak = new THREE.Group();
+      const body = new THREE.Mesh(new THREE.ConeGeometry(r, h, 6), darkRockMat);
+      body.position.y = h * 0.42;
+      const cap = new THREE.Mesh(new THREE.ConeGeometry(r * 0.45, h * 0.42, 6), snowDriftMat);
+      cap.position.y = h * 0.74;
+      peak.add(body, cap);
+      peak.position.set(px, 0, pz);
+      this.ridingSceneryGroup.add(peak);
+      this.ridingProps.push({
+        obj: peak,
+        baseX: px,
+        side: pz < 0 ? 'north' : 'south',
+        parallax: 0.28,
+      });
     }
 
-    // Cross-Scene Echo: Carved stone Toro lanterns glowing out among the snowy pines when lit in the Zen Garden!
+    // 7. Cross-Scene Echo: Carved stone Toro lanterns glowing among the snowy pines when lit in Zen Garden!
     const stoneMat = applyPS1VertexSnap(
       new THREE.MeshLambertMaterial({ map: this.textures.stoneMasonry, color: 0x9aa4ae })
     );
     const lanternGlowMat = new THREE.MeshBasicMaterial({ color: 0xffd07a });
-    for (const lx of [-18, 42]) {
+    for (const lx of [-24, 78]) {
       const lantern = new THREE.Group();
       const base = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.44, 0.25, 6), stoneMat);
       base.position.y = 0.12;
@@ -1703,15 +1983,43 @@ export class SnowStationScene implements LiminalScene {
       cap.position.y = 1.85;
       const glow = new THREE.PointLight(0xffa848, 5.2, 16, 1.4);
       glow.position.y = 1.45;
-      const halo = createLightHalo(0xffbe64, 2.8, 0.56);
+      const halo = createLightHalo(0xffbe64, 3.1, 0.6);
       halo.position.y = 1.45;
-      lantern.add(base, shaft, firebox, cap, glow, halo);
-      lantern.position.set(lx, 0, -10.8);
+      const pool = createGroundLightPool(0xffa848, 4.2, 4.2, 0.28);
+      pool.position.y = 0.08;
+      lantern.add(base, shaft, firebox, cap, glow, halo, pool);
+      lantern.position.set(lx, 0, -10.5);
       lantern.visible = false;
       this.ridingSceneryGroup.add(lantern);
       this.zenEchoLanterns.push(lantern);
-      this.ridingProps.push({ obj: lantern, baseX: lx, side: 'north' });
+      this.ridingProps.push({ obj: lantern, baseX: lx, side: 'north', sweepColor: 0xffb858 });
     }
+  }
+
+  private createWinterBirch(scale: number): THREE.Group {
+    const birchMat = applyPS1VertexSnap(
+      new THREE.MeshLambertMaterial({ color: 0xcbd5e2 })
+    );
+    const branchMat = applyPS1VertexSnap(
+      new THREE.MeshLambertMaterial({ color: 0x424d5c })
+    );
+    const tree = new THREE.Group();
+    const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.16, 7.2, 5), birchMat);
+    trunk.position.y = 3.6;
+    tree.add(trunk);
+    for (const [y, ry, rz] of [
+      [4.2, 0.4, 0.55],
+      [5.1, 2.3, -0.5],
+      [5.8, 4.1, 0.45],
+      [6.4, 1.2, -0.4],
+    ] as const) {
+      const limb = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.05, 2.1, 4), branchMat);
+      limb.position.y = y;
+      limb.rotation.set(0, ry, rz);
+      tree.add(limb);
+    }
+    tree.scale.setScalar(scale);
+    return tree;
   }
 
   private createSnowyPine(scale: number): THREE.Group {

@@ -183,11 +183,17 @@ export class PocketTapeDeckUI {
     this.render();
   }
 
-  public showWhisper(title: string, line: string, durationMs = 6800): void {
-    if (!this.memory.getAtmosphere().whispersEnabled) return;
+  public showWhisper(
+    title: string,
+    line: string,
+    durationMs = 6800,
+    variant: 'story' | 'guide' = 'story'
+  ): void {
+    if (variant === 'story' && !this.memory.getAtmosphere().whispersEnabled) return;
     if (this.whisperTimer !== null) {
       window.clearTimeout(this.whisperTimer);
     }
+    this.whisperEl.classList.toggle('guide-mode', variant === 'guide');
     this.whisperTitle.textContent = title;
     this.whisperLine.textContent = line;
     this.whisperEl.classList.remove('hidden');
@@ -320,17 +326,17 @@ export class PocketTapeDeckUI {
 
     if (this.deckSceneStat) {
       if (atmo.activeScene === 'zen-garden') {
-        this.deckSceneStat.innerHTML = 'SCENE: <strong>ZEN COURTYARD</strong>';
+        this.deckSceneStat.innerHTML = 'PLACE: <strong>AUTUMN · ZEN GARDEN</strong>';
       } else if (atmo.activeScene === 'sunset-beach') {
-        this.deckSceneStat.innerHTML = 'SCENE: <strong>INFINITE SHORE</strong>';
+        this.deckSceneStat.innerHTML = 'PLACE: <strong>LATE SUMMER · SHORE</strong>';
       } else if (atmo.activeScene === 'snow-station') {
-        this.deckSceneStat.innerHTML = 'SCENE: <strong>SNOW STATION</strong>';
+        this.deckSceneStat.innerHTML = 'PLACE: <strong>WINTER · SNOW STATION</strong>';
       } else {
         this.deckSceneStat.innerHTML = `CAUGHT FISH: <strong id="fish-count">${this.memory.getFishCaught()}</strong>`;
       }
     }
 
-    this.driftBtn.textContent = `DRIFT HUD: ${atmo.driftMode ? 'ON' : 'OFF'}`;
+    this.driftBtn.textContent = `HIDE HUD: ${atmo.driftMode ? 'ON' : 'OFF'}`;
     this.driftBtn.classList.toggle('active', atmo.driftMode);
 
     this.resBtn.textContent = `PS1: ${RES_LABELS[atmo.resolutionPreset]}`;
@@ -389,7 +395,7 @@ export class PocketTapeDeckUI {
         });
       } else {
         pill.className = 'stem-pill';
-        pill.title = 'Fish up more Memory Relics to unlock this stem';
+        pill.title = 'Recover more tracks on the tape to unlock this stem';
       }
       pill.textContent = s.label;
       this.stemsGrid.appendChild(pill);

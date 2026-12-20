@@ -74,7 +74,7 @@ export const KEEPSAKES: KeepsakeDefinition[] = [
     name: 'Sea-Glass Bottle',
     tag: 'MEMORY 07 · LATE AUGUST',
     whisper:
-      'Inside is a folded diner receipt for two coffees and cherry pie, stamped 02:14 AM. Beneath the total, someone drew a tiny bird.',
+      'Inside is a folded diner receipt for two coffees and half-traded cherry pie, stamped 02:14 AM. Beneath the total, that same crooked little bird.',
   },
   {
     id: 'shore-sand-dollar',
@@ -83,7 +83,7 @@ export const KEEPSAKES: KeepsakeDefinition[] = [
     name: 'Half-Shell Sand Dollar',
     tag: 'MEMORY 08 · LOW TIDE',
     whisper:
-      'You dared each other to stay awake until sunrise. Neither of you ever made it past three, laughing in oversized sweaters.',
+      'They skipped every flat stone left-handed just to make it fair. Neither of you ever made it to sunrise without laughing in oversized coats.',
   },
   {
     id: 'shore-cassette-case',
@@ -92,7 +92,7 @@ export const KEEPSAKES: KeepsakeDefinition[] = [
     name: 'Sun-Bleached Cassette Case',
     tag: 'MEMORY 09 · WARM PLASTIC',
     whisper:
-      'Empty shell dusted with fine coastal sand. Inside the sleeve, only two pencilled words remain: SIDE A — US.',
+      'Empty shell dusted with fine coastal sand. On the spine in crooked pencil: SIDE A — US (DO NOT RECORD OVER).',
     handTag: '9 / 24',
   },
   {
@@ -132,7 +132,7 @@ export const KEEPSAKES: KeepsakeDefinition[] = [
     name: 'Parking-Stub Sketch',
     tag: 'MEMORY 13 · OCTOBER',
     whisper:
-      'The waiting room had a poster of a raked gravel garden. You copied the calm wave lines onto a parking stub just to keep your hands steady.',
+      'The waiting room had a faded poster of a raked gravel garden. They copied the calm wave lines onto a parking stub just to keep your hands steady.',
   },
   {
     id: 'garden-maple-leaf',
@@ -150,7 +150,7 @@ export const KEEPSAKES: KeepsakeDefinition[] = [
     name: 'Cracked Ceramic Teacup',
     tag: 'MEMORY 15 · WEST LANTERN',
     whisper:
-      'Two warm cups on the veranda step—one gone cool before anyone noticed. You kept pouring both anyway.',
+      'Two warm mugs on the veranda step—the chipped green one gone cool before anyone noticed. You kept pouring both anyway.',
     handTag: '15 / 24',
   },
   {
@@ -208,7 +208,7 @@ export const KEEPSAKES: KeepsakeDefinition[] = [
     name: 'Frost-Rimmed Spectacles',
     tag: 'MEMORY 21 · WINDOW BOOTH',
     whisper:
-      'Left neatly folded on the wooden train table so you would remember how the winter pines looked blurred through warm amber glass.',
+      'Left neatly folded on the wooden train table the way they always left them—so you would remember how winter pines blur through warm amber glass.',
     handTag: '21 / 24',
   },
   {
@@ -218,7 +218,7 @@ export const KEEPSAKES: KeepsakeDefinition[] = [
     name: 'Breath on the Window',
     tag: 'MEMORY 22 · CLEAR TRACK',
     whisper:
-      'Your finger clears a warm line through the frost. Out among the rushing snow pines, a small amber lantern answers back.',
+      'Your finger clears a warm track through the frost—just wide enough to sketch a tiny bird. Out in the rushing snow pines, an amber lantern answers back.',
   },
   {
     id: 'station-voicemail-2',

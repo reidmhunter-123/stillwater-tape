@@ -88,22 +88,22 @@
             <div class="reel reel-right" id="reel-right"></div>
           </div>
 
-          <!-- Location Scene Switcher -->
+          <!-- Location Scene Switcher (in seasonal / Side A -> Side B order) -->
           <div class="deck-section">
-            <div class="section-label">LOCATION SCENE</div>
+            <div class="section-label">PLACES · ONE YEAR</div>
             <div class="tape-grid" id="scene-switcher">
-              <button class="deck-toggle active" data-scene="dark-lake" type="button">01 LAKE</button>
-              <button class="deck-toggle" data-scene="zen-garden" type="button">02 ZEN</button>
-              <button class="deck-toggle" data-scene="sunset-beach" type="button">03 SUNSET</button>
-              <button class="deck-toggle" data-scene="snow-station" type="button">04 SNOW</button>
+              <button class="deck-toggle active" data-scene="dark-lake" type="button">01 LAKE · SUM</button>
+              <button class="deck-toggle" data-scene="sunset-beach" type="button">02 SHORE · AUG</button>
+              <button class="deck-toggle" data-scene="zen-garden" type="button">03 GARDEN · OCT</button>
+              <button class="deck-toggle" data-scene="snow-station" type="button">04 TRAIN · WIN</button>
             </div>
           </div>
 
-          <!-- Music Source Switcher: Built-in Tapes / Local Audio / Spotify Embed -->
+          <!-- Music Source Switcher: Soundtrack / Local Audio / Spotify -->
           <div class="deck-section">
             <div class="section-label">MUSIC SOURCE</div>
             <div class="source-tabs">
-              <button id="src-tab-builtin" class="deck-toggle active" type="button">TAPES</button>
+              <button id="src-tab-builtin" class="deck-toggle active" type="button">SOUNDTRACK</button>
               <button id="src-tab-local" class="deck-toggle" type="button">LOCAL FILE</button>
               <button id="src-tab-spotify" class="deck-toggle" type="button">SPOTIFY</button>
             </div>
@@ -200,10 +200,10 @@
 
           <!-- Atmosphere toggles -->
           <div class="deck-section">
-            <div class="section-label">ATMOSPHERE &amp; TAPE</div>
+            <div class="section-label">ATMOSPHERE &amp; VIEW</div>
             <div class="toggle-row">
               <button id="toggle-rain-btn" class="deck-toggle" type="button">RAIN ON LAKE: OFF</button>
-              <button id="toggle-drift-btn" class="deck-toggle" type="button">DRIFT HUD: OFF</button>
+              <button id="toggle-drift-btn" class="deck-toggle" type="button">HIDE HUD: OFF</button>
             </div>
             <div class="toggle-row">
               <button id="toggle-res-btn" class="deck-toggle" type="button">PS1 RES: CLASSIC</button>
@@ -256,7 +256,7 @@
 
           <div class="deck-footer">
             <span id="deck-scene-stat">CAUGHT FISH: <strong id="fish-count">0</strong></span>
-            <button id="reset-memory-btn" class="deck-btn-ghost" type="button">ERASE TAPE</button>
+            <button id="reset-memory-btn" class="deck-btn-ghost" type="button">RESET MEMORIES</button>
           </div>
         </div>
       </aside>
@@ -275,8 +275,8 @@
             <div><kbd>W A S D</kbd> Walk</div>
             <div><kbd>Mouse</kbd> Look around</div>
             <div><kbd>Click (Hold)</kbd> Cast / Rake / Skip</div>
-            <div><kbd>F</kbd> Equip Tool</div>
-            <div><kbd>C</kbd> Ambient Drift Cam</div>
+            <div><kbd>F</kbd> Rod / Rake / Stone</div>
+            <div><kbd>C</kbd> Drift Cam</div>
             <div><kbd>TAB</kbd> Pocket Tape Deck</div>
           </div>
           <div class="headphones-note">Best experienced slowly, with headphones.</div>
